@@ -1,0 +1,16 @@
+/target
+Cargo.lock
+/.vscode
+/.cargo/config.toml
+
+*.swp
+.idea
+justfile.local
+
+# Example persisted files.
+*.db
+*.sqlite*
+examples/test_data
+
+# Coverage reports
+lcov.info

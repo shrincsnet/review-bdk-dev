@@ -1,0 +1,112 @@
+[package]
+name = "bdk_wallet"
+homepage = "https://bitcoindevkit.org"
+version = "4.0.0-alpha.0"
+repository = "https://github.com/bitcoindevkit/bdk_wallet"
+documentation = "https://docs.rs/bdk_wallet"
+description = "A modern, lightweight, descriptor-based wallet library"
+keywords = ["bitcoin", "wallet", "descriptor", "psbt"]
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+authors = ["Bitcoin Dev Kit Developers"]
+edition = "2024"
+rust-version = "1.85.0"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs", "--cfg", "bdk_wallet_unstable"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)', 'cfg(bdk_wallet_unstable)'] }
+
+[dependencies]
+bdk_chain = { version = "0.23.3", features = ["miniscript", "serde"], default-features = false }
+bdk_tx = { version = "0.2.0", default-features = false, optional = true }
+bdk_shrincs = { path = "crates/shrincs", version = "0.1.0", default-features = false }
+bdk_p521 = { path = "crates/p521", version = "0.1.0", default-features = false }
+bitcoin = { version = "0.32.8", features = ["serde", "base64"], default-features = false }
+miniscript = { version = "12.3.8", features = ["serde"], default-features = false }
+rand_core = { version = "0.6.4" }
+serde_json = { version = "1" }
+serde = { version = "1", features = ["derive"] }
+
+# Optional dependencies
+bdk_file_store = { version = "0.22.0", optional = true }
+bip39 = { version = "3.0.0", optional = true }
+
+
+[features]
+default = ["std"]
+std = ["bitcoin/std", "bitcoin/rand-std", "miniscript/std", "bdk_chain/std", "bdk_tx?/std", "bdk_shrincs/std", "bdk_p521/std"]
+compiler = ["miniscript/compiler"]
+all-keys = ["keys-bip39"]
+keys-bip39 = ["bip39"]
+rusqlite = ["bdk_chain/rusqlite"]
+file_store = ["bdk_file_store"]
+bdk-tx = ["dep:bdk_tx"]
+test-utils = ["std"]
+
+[dev-dependencies]
+anyhow = "1"
+assert_matches = "1.5.0"
+bdk_bitcoind_rpc = { version = "0.22.0" }
+bdk_electrum = { version = "0.23.2" }
+bdk_esplora = { version = "0.22.1", features = ["async-https", "blocking-https", "tokio"] }
+bdk_tx = { version = "0.2.0" }
+bdk_wallet = { path = ".", features = ["rusqlite", "file_store", "test-utils"] }
+clap = { version = "4.5.60", features = ["derive", "env"] }
+ctrlc = "3.5.2"
+rand = "0.8"
+tempfile = "3"
+tokio = { version = "1.38.1", features = ["rt", "rt-multi-thread", "macros"] }
+
+[[example]]
+name = "mnemonic_to_descriptors"
+path = "examples/mnemonic_to_descriptors.rs"
+required-features = ["all-keys"]
+
+[[example]]
+name = "miniscriptc"
+path = "examples/compiler.rs"
+required-features = ["compiler"]
+
+[[example]]
+name = "electrum"
+
+[[example]]
+name = "signing_checks"
+test = true
+
+[[example]]
+name = "esplora_async"
+
+[[example]]
+name = "esplora_blocking"
+
+[[example]]
+name = "bitcoind_rpc"
+
+[[example]]
+name = "shrincs"
+
+[[example]]
+name = "p2mr_signet"
+
+[[example]]
+name = "psbt"
+required-features = ["bdk-tx"]
+
+[[example]]
+name = "replace_by_fee"
+required-features = ["bdk-tx"]
+
+
+[workspace]
+members = [".", "crates/shrincs", "crates/p521"]
+
+# SHRINCS and Pay-to-Merkle-Root support needs descriptor-level support for `mr()` descriptors and
+# for tapscript leaf version 0xc2, which lives in a fork of rust-miniscript 12.x (branch `p2mr`).
+# The patch applies to the whole dependency graph, so `bdk_chain` and `bdk_tx` see the same
+# `miniscript` types.
+[patch.crates-io]
+miniscript = { git = "https://github.com/shrincsnet/rust-miniscript-dev", branch = "p2mr" }

@@ -1,0 +1,8 @@
+# Zizmor config
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # Allow pin by ref/tag
+        github/codeql-action/*: ref-pin
+        actions/*: ref-pin
