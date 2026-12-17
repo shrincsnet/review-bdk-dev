@@ -225,7 +225,9 @@ pub fn wots_c_pubkey_from_sig(
     node_height: u8,
     node_index: u64,
 ) -> Option<Node> {
-    debug_assert_eq!(signature.len(), WOTS_C_SIGNATURE_SIZE);
+    if signature.len() != WOTS_C_SIGNATURE_SIZE {
+        return None;
+    }
     let counter = u16::from_be_bytes([signature[0], signature[1]]);
     let indexes = wots_c_map_digest(h, message_digest, node_height, node_index, counter)?;
     let mut tips = [0u8; WOTS_C_CHAINS_SIZE];
