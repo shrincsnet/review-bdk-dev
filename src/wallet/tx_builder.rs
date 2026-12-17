@@ -253,6 +253,9 @@ pub(crate) struct TxParams {
     pub(crate) condition: Option<Condition>,
     pub(crate) utxos: Vec<WeightedUtxo>,
     pub(crate) unspendable: HashSet<OutPoint>,
+    /// Outpoints excluded by the confirmation filters. These are preserved when the
+    /// unspendable list is replaced.
+    pub(crate) confirmation_excluded: HashSet<OutPoint>,
     pub(crate) manually_selected_only: bool,
     pub(crate) sighash: Option<psbt::PsbtSighashType>,
     pub(crate) ordering: TxOrdering,
@@ -284,6 +287,57 @@ pub(crate) enum FeePolicy {
 impl Default for FeePolicy {
     fn default() -> Self {
         FeePolicy::FeeRate(FeeRate::BROADCAST_MIN)
+    }
+}
+
+/// Remove duplicate outpoints, keeping only the last occurrence of each one (and its position).
+fn dedup_keep_last(outpoints: &[OutPoint]) -> Vec<OutPoint> {
+    let mut seen = <HashSet<OutPoint>>::new();
+    let mut unique: Vec<OutPoint> = outpoints
+        .iter()
+        .rev()
+        .copied()
+        .filter(|op| seen.insert(*op))
+        .collect();
+    unique.reverse();
+    unique
+}
+
+#[cfg(test)]
+mod dedupe_and_filter_tests {
+    use super::*;
+    use bitcoin::hashes::Hash;
+
+    const DESC: &str = "wpkh(tprv8ZgxMBicQKsPdy6LMhUtFHAgpocR8GC6QmwMSFpZs7h6Eziw3SpThFfczTDh5rW2krkqffa11UpX3XkeTTB2FvzZKWXqPY54Y6Rq4AQ5R8L/84'/1'/0'/0/*)";
+
+    fn op(n: u32) -> OutPoint {
+        OutPoint::new(Txid::all_zeros(), n)
+    }
+
+    #[test]
+    fn dedup_keep_last_uses_final_occurrence() {
+        let (a, b) = (op(0), op(1));
+        assert_eq!(dedup_keep_last(&[a, b, a]), vec![b, a]);
+        assert_eq!(dedup_keep_last(&[a, a, b, b]), vec![a, b]);
+        assert_eq!(dedup_keep_last(&[]), Vec::<OutPoint>::new());
+    }
+
+    #[test]
+    fn unspendable_keeps_confirmation_excluded_outpoints() {
+        let mut wallet = Wallet::create_single(DESC)
+            .network(bitcoin::Network::Testnet)
+            .create_wallet_no_persist()
+            .unwrap();
+        let excluded = op(7);
+        let other = op(8);
+
+        let mut builder = wallet.build_tx();
+        builder.params.confirmation_excluded.insert(excluded);
+        builder.params.unspendable.insert(excluded);
+        builder.unspendable(vec![other]);
+
+        assert!(builder.params.unspendable.contains(&excluded));
+        assert!(builder.params.unspendable.contains(&other));
     }
 }
 
@@ -403,12 +457,13 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
             .map(|output| (output.outpoint, output))
             .collect();
 
-        // Ensure that only unique outpoints are added, but keep insertion order.
-        let mut visited = <HashSet<OutPoint>>::new();
+        // Ensure that only unique outpoints are added. If an outpoint appears more than once,
+        // its last occurrence determines its position.
+        let unique = dedup_keep_last(outpoints);
+        let visited: HashSet<OutPoint> = unique.iter().copied().collect();
 
-        let utxos: Vec<WeightedUtxo> = outpoints
+        let utxos: Vec<WeightedUtxo> = unique
             .iter()
-            .filter(|&&op| visited.insert(op))
             .map(|&op| -> Result<_, AddUtxoError> {
                 let output = unspent
                     .get(&op)
@@ -596,10 +651,16 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
 
     /// Replace the internal list of unspendable utxos with a new list
     ///
+    /// Outpoints already excluded by [`TxBuilder::exclude_below_confirmations`] or
+    /// [`TxBuilder::exclude_unconfirmed`] stay excluded.
+    ///
     /// It's important to note that the "must-be-spent" utxos added with [`TxBuilder::add_utxo`]
     /// have priority over these. See the docs of the two linked methods for more details.
     pub fn unspendable(&mut self, unspendable: Vec<OutPoint>) -> &mut Self {
-        self.params.unspendable = unspendable.into_iter().collect();
+        self.params.unspendable = unspendable
+            .into_iter()
+            .chain(self.params.confirmation_excluded.iter().copied())
+            .collect();
         self
     }
 
@@ -625,8 +686,13 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
     /// If you chain this with other filtering methods, the final set of unspendable outpoints will
     /// be the union of all filters.
     pub fn exclude_below_confirmations(&mut self, min_confirms: u32) -> &mut Self {
-        let tip_height = self.wallet.latest_checkpoint().height();
-        let to_exclude = self
+        // Use the height set with `current_height` if it is a block height and was set before
+        // this call, otherwise the wallet's chain tip.
+        let tip_height = match self.params.current_height {
+            Some(h) if h.is_block_height() => h.to_consensus_u32(),
+            _ => self.wallet.latest_checkpoint().height(),
+        };
+        let to_exclude: Vec<OutPoint> = self
             .wallet
             .list_unspent()
             .filter(|utxo| {
@@ -635,9 +701,11 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
                     .map_or(0, |h| tip_height.saturating_add(1).saturating_sub(h))
                     < min_confirms
             })
-            .map(|utxo| utxo.outpoint);
+            .map(|utxo| utxo.outpoint)
+            .collect();
         for op in to_exclude {
             self.params.unspendable.insert(op);
+            self.params.confirmation_excluded.insert(op);
         }
         self
     }
