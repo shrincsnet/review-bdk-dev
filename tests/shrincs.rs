@@ -528,6 +528,43 @@ fn signer_ignores_leaves_it_cannot_use() {
 }
 
 #[test]
+fn signature_size_estimate_is_applied_to_every_input() {
+    let (_, pk) = shrincs::scheme::keygen(&seed(12), Structure::unbalanced(8)).unwrap();
+    let mut wallet = fallback_wallet(&pk);
+    receive_output_in_latest_block(&mut wallet, Amount::from_sat(30_000));
+    assert_eq!(wallet.list_unspent().count(), 2);
+
+    // 4 sat/vB is exactly 1 sat per weight unit, so fee differences are exact byte counts.
+    let fee_rate = FeeRate::from_sat_per_vb(4).unwrap();
+    let mut unsigned_fee = |size: Option<usize>| -> u64 {
+        let mut builder = wallet.build_tx();
+        builder
+            .drain_wallet()
+            .drain_to(recipient())
+            .fee_rate(fee_rate);
+        if let Some(size) = size {
+            builder.shrincs_signature_size(size);
+        }
+        let psbt = builder.finish().unwrap();
+        assert_eq!(psbt.inputs.len(), 2);
+        psbt.fee().unwrap().to_sat()
+    };
+
+    let compact = 549;
+    let fee_compact = unsigned_fee(Some(compact));
+    let fee_larger = unsigned_fee(Some(compact + 16));
+    let fee_default = unsigned_fee(None);
+
+    // Each of the two inputs is 16 bytes larger: 32 bytes in total.
+    assert_eq!(fee_larger - fee_compact, 2 * 16);
+
+    // The default is the largest possible signature on both inputs, not just on one of them.
+    let largest = shrincs::MAX_SIGNATURE_SIZE + 1;
+    assert_eq!(fee_default - fee_compact, 2 * (largest - compact) as u64);
+    assert_eq!(fee_default, unsigned_fee(Some(largest)));
+}
+
+#[test]
 fn seed_derivation_is_deterministic_and_path_dependent() {
     let secp = Secp256k1::new();
     let path = DerivationPath::from_str("m/360'/1'/0'").unwrap();
