@@ -187,7 +187,7 @@ tr(<unspendable>,multi_mux(2,xpub.../0/*,shrincs(<96 hex chars>))) BIP 340 and S
 * The SHRINCS scheme itself is in the `bdk_shrincs` crate (`crates/shrincs`), checked against the
   specification's test vector fingerprints.
 * Descriptor support for these leaves comes from a [fork of rust-miniscript] 12.x (branch
-  `shrincs`), which this repository patches in through `[patch.crates-io]` in `Cargo.toml`.
+  `p2mr`), which this repository patches in through `[patch.crates-io]` in `Cargo.toml`.
 * The wallet holds no keys and no signing state. `shrincs::ShrincsSigner` signs PSBTs, taking the
   one-time-key counter from a `shrincs::StateStore`, and falls back to stateless signatures when
   it has no trustworthy state.
