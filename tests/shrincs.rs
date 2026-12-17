@@ -546,3 +546,164 @@ fn seed_derivation_is_deterministic_and_path_dependent() {
     let signer = ShrincsSigner::stateless(sk);
     assert_eq!(signer.next_signature_sizes(2).unwrap(), vec![5777, 5777]);
 }
+
+/// A finalized single-key SHRINCS spend, for tampering with.
+fn finalized_fallback_spend() -> Psbt {
+    let secp = Secp256k1::new();
+    let mut signer =
+        ShrincsSigner::generate(&seed(12), Structure::unbalanced(8), MemoryStateStore::new())
+            .unwrap();
+    let mut wallet = fallback_wallet(&signer.public_key());
+    let size = signer.max_next_signature_size(1).unwrap();
+    let mut psbt = build(
+        &mut wallet,
+        Some(size),
+        FeeRate::from_sat_per_vb(2).unwrap(),
+    );
+    signer.sign_psbt(&mut psbt, &secp).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+    psbt
+}
+
+fn witness_items(psbt: &Psbt) -> Vec<Vec<u8>> {
+    psbt.inputs[0]
+        .final_script_witness
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|i| i.to_vec())
+        .collect()
+}
+
+/// Verifies input 0 of the PSBT's transaction with its witness replaced by `items`.
+fn verify_with_witness(
+    psbt: &Psbt,
+    items: &[Vec<u8>],
+) -> Result<shrincs::MuxSpend, VerifyError> {
+    let secp = Secp256k1::new();
+    let mut tx = psbt.clone().extract_tx_unchecked_fee_rate();
+    tx.input[0].witness = bdk_wallet::bitcoin::Witness::from_slice(items);
+    let prevouts = vec![psbt.inputs[0].witness_utxo.clone().unwrap()];
+    shrincs::verify_mux_input(&secp, &tx, 0, &prevouts)
+}
+
+#[test]
+fn verifier_rejects_non_empty_script_sig() {
+    let secp = Secp256k1::new();
+    let psbt = finalized_fallback_spend();
+    shrincs::verify_finalized_psbt_input(&secp, &psbt, 0).unwrap();
+
+    // In a transaction.
+    let mut tx = psbt.clone().extract_tx_unchecked_fee_rate();
+    tx.input[0].script_sig = ScriptBuf::from_bytes(vec![0x51]);
+    let prevouts = vec![psbt.inputs[0].witness_utxo.clone().unwrap()];
+    assert_eq!(
+        shrincs::verify_mux_input(&secp, &tx, 0, &prevouts),
+        Err(VerifyError::ScriptSigNotEmpty)
+    );
+
+    // In the final fields of a PSBT.
+    let mut psbt = psbt;
+    psbt.inputs[0].final_script_sig = Some(ScriptBuf::from_bytes(vec![0x51]));
+    assert_eq!(
+        shrincs::verify_finalized_psbt_input(&secp, &psbt, 0),
+        Err(VerifyError::ScriptSigNotEmpty)
+    );
+}
+
+#[test]
+fn verifier_rejects_unfinalized_psbt_input() {
+    let secp = Secp256k1::new();
+    let mut psbt = finalized_fallback_spend();
+    // The transaction carries the witness, but the input is not finalized.
+    let witness = psbt.inputs[0].final_script_witness.take().unwrap();
+    psbt.unsigned_tx.input[0].witness = witness;
+    assert_eq!(
+        shrincs::verify_finalized_psbt_input(&secp, &psbt, 0),
+        Err(VerifyError::NotFinalized)
+    );
+}
+
+#[test]
+fn two_item_annex_witness_is_not_a_mux_spend() {
+    let psbt = finalized_fallback_spend();
+    // A key path spend with an annex: <signature> <annex>.
+    let items = vec![vec![0u8; 65], vec![0x50, 0x01]];
+    assert_eq!(
+        verify_with_witness(&psbt, &items),
+        Err(VerifyError::NotMuxSpend)
+    );
+}
+
+#[test]
+fn verifier_checks_witness_length_and_stack_size() {
+    let psbt = finalized_fallback_spend();
+    let items = witness_items(&psbt);
+    assert_eq!(items.len(), 3);
+    verify_with_witness(&psbt, &items).unwrap();
+
+    // A one-item witness.
+    assert_eq!(
+        verify_with_witness(&psbt, &items[..1]),
+        Err(VerifyError::NotMuxSpend)
+    );
+
+    // One stack item more than the leaf has keys.
+    let mut extra = items.clone();
+    extra.insert(0, Vec::new());
+    assert_eq!(
+        verify_with_witness(&psbt, &extra),
+        Err(VerifyError::WrongStackSize {
+            expected: 1,
+            found: 2
+        })
+    );
+}
+
+#[test]
+fn verifier_checks_the_control_block_commits_to_the_output() {
+    let psbt = finalized_fallback_spend();
+    let items = witness_items(&psbt);
+    let last = items.len() - 1;
+
+    // The parity bit flipped.
+    let mut flipped = items.clone();
+    flipped[last][0] ^= 1;
+    assert_eq!(
+        verify_with_witness(&psbt, &flipped),
+        Err(VerifyError::InvalidCommitment)
+    );
+
+    // Another internal key.
+    let other_key = bdk_wallet::bitcoin::secp256k1::XOnlyPublicKey::from_str(
+        "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    )
+    .unwrap();
+    let mut wrong_key = items.clone();
+    wrong_key[last][1..33].copy_from_slice(&other_key.serialize());
+    assert_eq!(
+        verify_with_witness(&psbt, &wrong_key),
+        Err(VerifyError::InvalidCommitment)
+    );
+
+    // A merkle path the output does not commit to.
+    let mut wrong_path = items.clone();
+    wrong_path[last].extend_from_slice(&[1u8; 32]);
+    assert_eq!(
+        verify_with_witness(&psbt, &wrong_path),
+        Err(VerifyError::InvalidCommitment)
+    );
+}
+
+#[test]
+fn verifier_refuses_other_leaf_versions() {
+    let psbt = finalized_fallback_spend();
+    let mut items = witness_items(&psbt);
+    let last = items.len() - 1;
+    // Same control block, but the leaf version of TapScript (0xc0), keeping the parity bit.
+    items[last][0] = 0xc0 | (items[last][0] & 1);
+    assert_eq!(
+        verify_with_witness(&psbt, &items),
+        Err(VerifyError::NotMuxSpend)
+    );
+}

@@ -33,6 +33,10 @@ pub enum VerifyError {
     NotMuxSpend,
     /// The witness has an annex, which this verifier does not support.
     AnnexUnsupported,
+    /// The PSBT input has no final witness.
+    NotFinalized,
+    /// The scriptSig is not empty, which a witness spend of a bare witness program requires.
+    ScriptSigNotEmpty,
     /// The control block does not commit the leaf script to the spent output.
     InvalidCommitment,
     /// The leaf script is not one of the templates this crate knows how to evaluate.
@@ -66,6 +70,8 @@ impl fmt::Display for VerifyError {
             Self::NotTaproot => f.write_str("the spent output is not a taproot output"),
             Self::NotMuxSpend => f.write_str("not a spend through a leaf of version 0xc2"),
             Self::AnnexUnsupported => f.write_str("witnesses with an annex are not supported"),
+            Self::NotFinalized => f.write_str("the input is not finalized"),
+            Self::ScriptSigNotEmpty => f.write_str("the scriptSig is not empty"),
             Self::InvalidCommitment => {
                 f.write_str("the control block does not commit to the spent output")
             }
@@ -135,11 +141,18 @@ pub fn verify_mux_input<C: Verification>(
         .ok_or(SighashError::MissingPrevout(input_index))?;
     let output_key = p2tr_output_key(&prevout.script_pubkey).ok_or(VerifyError::NotTaproot)?;
 
+    // A witness program must be spent with an empty scriptSig.
+    if !txin.script_sig.is_empty() {
+        return Err(VerifyError::ScriptSigNotEmpty);
+    }
+
     let items: Vec<&[u8]> = txin.witness.iter().collect();
     if items.len() < 2 {
         return Err(VerifyError::NotMuxSpend);
     }
-    if items[items.len() - 1].first() == Some(&TAPROOT_ANNEX_PREFIX) {
+    // As in BIP 341, an annex needs a script path spend: at least a script and a control block
+    // besides it.
+    if items.len() >= 3 && items[items.len() - 1].first() == Some(&TAPROOT_ANNEX_PREFIX) {
         return Err(VerifyError::AnnexUnsupported);
     }
     let control_block =
@@ -255,10 +268,20 @@ pub fn verify_finalized_psbt_input<C: Verification>(
     input_index: usize,
 ) -> Result<MuxSpend, VerifyError> {
     let prevouts = psbt_prevouts(psbt)?;
+    if psbt
+        .inputs
+        .get(input_index)
+        .is_some_and(|input| input.final_script_witness.is_none())
+    {
+        return Err(VerifyError::NotFinalized);
+    }
     let mut tx = psbt.unsigned_tx.clone();
     for (txin, input) in tx.input.iter_mut().zip(&psbt.inputs) {
         if let Some(witness) = &input.final_script_witness {
             txin.witness = witness.clone();
+        }
+        if let Some(script_sig) = &input.final_script_sig {
+            txin.script_sig = script_sig.clone();
         }
     }
     verify_mux_input(secp, &tx, input_index, &prevouts)
