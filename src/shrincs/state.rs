@@ -191,8 +191,8 @@ mod file {
         ///
         /// If a previous process crashed while reserving a counter, the lock file is left behind
         /// on purpose: whether the counter was consumed is unknown. Removing the lock file by hand
-        /// is only safe after [marking the key exhausted](StateStore::mark_exhausted) or after
-        /// making sure no signature was released.
+        /// is only safe after making sure no signature was released. Every mutating method,
+        /// including [`mark_exhausted`](StateStore::mark_exhausted), takes this lock.
         Locked(PathBuf),
         /// The state file does not have the expected content.
         Corrupt(PathBuf),
@@ -235,6 +235,13 @@ mod file {
     /// such as a secure element or a TPM counter. Use this store only where you control those
     /// risks: exclude the directory from backups and snapshots, never copy it, and when in doubt
     /// call [`mark_exhausted`](StateStore::mark_exhausted) or sign statelessly.
+    ///
+    /// The state file itself must live on the robust medium, by pointing the store directory at
+    /// it, by mounting it there, or by using an implementation that talks to the medium directly.
+    /// Do not symlink a per-key path to another location: every update is an atomic rename, which
+    /// replaces a symlink at that path with a regular file and leaves the target untouched. Temp
+    /// files are created exclusively and never follow symlinks, and a state path that is not a
+    /// regular file is rejected as corrupt.
     #[derive(Debug)]
     pub struct FileStateStore {
         dir: PathBuf,
@@ -251,6 +258,15 @@ mod file {
     impl FileStateStore {
         /// Opens the store in `dir`, creating the directory if it does not exist.
         pub fn open(dir: impl AsRef<Path>) -> Result<Self, FileStateStoreError> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir.as_ref())?;
+            }
+            #[cfg(not(unix))]
             fs::create_dir_all(dir.as_ref())?;
             Ok(Self {
                 dir: dir.as_ref().to_path_buf(),
@@ -275,11 +291,25 @@ mod file {
         fn read(&self, key: &PublicKey) -> Result<Option<KeyState>, FileStateStoreError> {
             let path = self.path(key, "state");
             let mut content = String::new();
-            match File::open(&path) {
-                Ok(mut file) => file.read_to_string(&mut content)?,
+            // Never follow a symlink or read anything but a regular file.
+            let link_meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
+            if !link_meta.file_type().is_file() {
+                return Err(FileStateStoreError::Corrupt(path));
+            }
+            let mut file = match File::open(&path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let opened_meta = file.metadata()?;
+            if !opened_meta.is_file() || !Self::same_file(&link_meta, &opened_meta) {
+                return Err(FileStateStoreError::Corrupt(path));
+            }
+            file.read_to_string(&mut content)?;
             let state = match content.trim_end() {
                 "exhausted" => Some(KeyState::Exhausted),
                 other => other
@@ -290,18 +320,66 @@ mod file {
             state.map(Some).ok_or(FileStateStoreError::Corrupt(path))
         }
 
+        /// Whether two metadata values describe the same file on disk.
+        fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                a.dev() == b.dev() && a.ino() == b.ino()
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (a, b);
+                true
+            }
+        }
+
+        /// Creates a fresh temp file with a random name. It is created exclusively, so an existing
+        /// file or symlink at that name is never opened or followed.
+        fn create_tmp(&self, key: &PublicKey) -> Result<(PathBuf, File), FileStateStoreError> {
+            use std::collections::hash_map::RandomState;
+            use std::hash::{BuildHasher, Hasher};
+
+            for _ in 0..16 {
+                let mut hasher = RandomState::new().build_hasher();
+                hasher.write_u32(std::process::id());
+                let suffix = hasher.finish();
+                let tmp = self.path(key, &format!("{suffix:016x}.tmp"));
+                let mut options = OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                match options.open(&tmp) {
+                    Ok(file) => return Ok((tmp, file)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Err(io::Error::from(io::ErrorKind::AlreadyExists).into())
+        }
+
         fn write(&self, key: &PublicKey, state: KeyState) -> Result<(), FileStateStoreError> {
-            let tmp = self.path(key, "tmp");
             let path = self.path(key, "state");
             let content = match state {
                 KeyState::Next(n) => format!("next={n}\n"),
                 KeyState::Exhausted => String::from("exhausted\n"),
             };
-            let mut file = File::create(&tmp)?;
-            file.write_all(content.as_bytes())?;
-            file.sync_all()?;
+            let (tmp, mut file) = self.create_tmp(key)?;
+            let written = file
+                .write_all(content.as_bytes())
+                .and_then(|()| file.sync_all());
             drop(file);
-            fs::rename(&tmp, &path)?;
+            if let Err(e) = written {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            if let Err(e) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
             // Make the rename itself durable.
             File::open(&self.dir)?.sync_all()?;
             Ok(())
@@ -346,7 +424,9 @@ mod file {
         }
 
         fn mark_exhausted(&mut self, key: &PublicKey) -> Result<(), Self::Error> {
-            // Deliberately ignores the lock: exhausting a key is always safe.
+            // Take the same lock as reserve and register so a concurrent update cannot
+            // overwrite the exhausted marker. The lock is released when it goes out of scope.
+            let _lock = self.lock(key)?;
             self.write(key, KeyState::Exhausted)
         }
     }
@@ -451,5 +531,94 @@ mod test {
             store.reserve(&key(9), structure),
             Err(FileStateStoreError::Corrupt(_))
         ));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn mark_exhausted_races_reserve() {
+        let dir = tempfile::tempdir().unwrap();
+        let structure = Structure::balanced(10).unwrap();
+        let k = key(7);
+        FileStateStore::open(dir.path())
+            .unwrap()
+            .register(&k)
+            .unwrap();
+
+        std::thread::scope(|s| {
+            let path = dir.path();
+            s.spawn(move || {
+                let mut store = FileStateStore::open(path).unwrap();
+                for _ in 0..200 {
+                    // Lock contention is expected and fine here.
+                    let _ = store.reserve(&k, structure);
+                }
+            });
+            s.spawn(move || {
+                let mut store = FileStateStore::open(path).unwrap();
+                while store.mark_exhausted(&k).is_err() {
+                    std::thread::yield_now();
+                }
+            });
+        });
+
+        let store = FileStateStore::open(dir.path()).unwrap();
+        assert_eq!(store.state(&k).unwrap(), Some(KeyState::Exhausted));
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    #[test]
+    fn tmp_symlink_does_not_touch_other_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let structure = Structure::balanced(4).unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+
+        store.register(&key(2)).unwrap();
+        for _ in 0..3 {
+            store.reserve(&key(2), structure).unwrap();
+        }
+        assert_eq!(store.state(&key(2)).unwrap(), Some(KeyState::Next(3)));
+
+        // Plant the old predictable temp name as a link to another key's state.
+        let victim = dir.path().join(format!("{}.state", key(2)));
+        let planted = dir.path().join(format!("{}.tmp", key(1)));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        store.register(&key(1)).unwrap();
+        assert_eq!(store.reserve(&key(1), structure).unwrap(), Some(0));
+
+        assert_eq!(store.state(&key(2)).unwrap(), Some(KeyState::Next(3)));
+        assert_eq!(store.state(&key(1)).unwrap(), Some(KeyState::Next(1)));
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    #[test]
+    fn state_symlink_is_rejected_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let structure = Structure::balanced(4).unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, b"next=5\n").unwrap();
+        let state_path = dir.path().join(format!("{}.state", key(5)));
+        std::os::unix::fs::symlink(&outside, &state_path).unwrap();
+
+        assert!(matches!(
+            store.state(&key(5)),
+            Err(FileStateStoreError::Corrupt(_))
+        ));
+        assert!(matches!(
+            store.reserve(&key(5), structure),
+            Err(FileStateStoreError::Corrupt(_))
+        ));
+        assert_eq!(std::fs::read(&outside).unwrap(), b"next=5\n");
+
+        // The atomic write replaces the link and leaves its target alone.
+        store.mark_exhausted(&key(5)).unwrap();
+        assert!(!std::fs::symlink_metadata(&state_path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(store.state(&key(5)).unwrap(), Some(KeyState::Exhausted));
+        assert_eq!(std::fs::read(&outside).unwrap(), b"next=5\n");
     }
 }
