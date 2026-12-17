@@ -106,6 +106,9 @@ pub enum Error {
     InvalidLength,
     /// A string is not valid hex.
     InvalidHex,
+    /// An imported secret key does not equal the output of key generation for its seed and
+    /// structure.
+    KeyMismatch,
 }
 
 impl fmt::Display for Error {
@@ -117,6 +120,7 @@ impl fmt::Display for Error {
             Error::TreeTooLarge => "stateful tree exceeds the allowed number of leaves",
             Error::InvalidLength => "invalid key length",
             Error::InvalidHex => "invalid hex string",
+            Error::KeyMismatch => "secret key does not match its seed",
         })
     }
 }
@@ -432,13 +436,29 @@ impl FromStr for PublicKey {
 pub struct SecretKey([u8; SECRET_KEY_SIZE]);
 
 impl SecretKey {
-    /// Parses a serialized secret key, validating the embedded FXMSS structure.
+    /// Parses a serialized secret key.
     ///
-    /// The embedded roots are trusted, not recomputed: a key with roots that do not match its
-    /// seeds produces signatures that fail verification.
+    /// The embedded FXMSS structure is validated, and the roots are recomputed from the seed: a
+    /// key which does not equal the output of [`keygen`] is rejected with
+    /// [`Error::KeyMismatch`]. Trees above [`DEFAULT_MAX_LEAVES`] leaves are refused with
+    /// [`Error::TreeTooLarge`]; see [`SecretKey::from_bytes_with_limit`].
     pub fn from_bytes(bytes: [u8; SECRET_KEY_SIZE]) -> Result<Self, Error> {
-        Structure::from_bytes([bytes[64], bytes[65]])?;
-        Ok(SecretKey(bytes))
+        Self::from_bytes_with_limit(bytes, DEFAULT_MAX_LEAVES)
+    }
+
+    /// Like [`SecretKey::from_bytes`], with a caller-chosen bound on the number of WOTS+C leaves
+    /// to compute while re-deriving the roots.
+    pub fn from_bytes_with_limit(
+        bytes: [u8; SECRET_KEY_SIZE],
+        max_leaves: u64,
+    ) -> Result<Self, Error> {
+        let structure = Structure::from_bytes([bytes[64], bytes[65]])?;
+        let seed: [u8; SEED_SIZE] = bytes[..SEED_SIZE].try_into().expect("48 bytes");
+        let (derived, _) = keygen_with_limit(&seed, structure, max_leaves)?;
+        if derived.0 != bytes {
+            return Err(Error::KeyMismatch);
+        }
+        Ok(derived)
     }
 
     /// The serialized secret key. Handle with care.
@@ -676,3 +696,52 @@ pub fn verify(message: &[u8], signature: &[u8], ctx: &[u8], pk: &PublicKey) -> b
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    fn sample_key() -> [u8; SECRET_KEY_SIZE] {
+        let (sk, _) = keygen(&[7u8; SEED_SIZE], Structure::unbalanced(1)).unwrap();
+        sk.to_bytes()
+    }
+
+    #[test]
+    fn import_accepts_keygen_output() {
+        let bytes = sample_key();
+        let sk = SecretKey::from_bytes(bytes).unwrap();
+        assert_eq!(sk.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn import_rejects_reserved_shape_bytes() {
+        for shape in [2u8, 3, 0x7f, 0xff] {
+            let mut bytes = sample_key();
+            bytes[64] = shape;
+            assert!(matches!(
+                SecretKey::from_bytes(bytes),
+                Err(Error::InvalidFxmssStructure)
+            ));
+        }
+    }
+
+    #[test]
+    fn import_rejects_tampered_stateless_root() {
+        let mut bytes = sample_key();
+        bytes[48] ^= 1;
+        assert!(matches!(
+            SecretKey::from_bytes(bytes),
+            Err(Error::KeyMismatch)
+        ));
+    }
+
+    #[test]
+    fn import_rejects_tampered_stateful_root() {
+        let mut bytes = sample_key();
+        bytes[66] ^= 1;
+        assert!(matches!(
+            SecretKey::from_bytes(bytes),
+            Err(Error::KeyMismatch)
+        ));
+    }
+}
