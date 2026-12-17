@@ -1,0 +1,233 @@
+finding_id	severity	finding_type	bucket	proposal_slug	reason
+FND-000160	medium	sec	draft_pr	separate-example-state-dir	This is a concrete, self-contained example and docs change that can be reviewed on its own. It does not depend on the wider state-store design discussion.
+FND-000250	medium	discrepancy	decision_issue	pqc-spec-and-policy-interop	These are upstream spec or protocol policy questions that no bdk-dev code change can settle alone. Some of the affected code lives outside this repo, so they need a maintainer decision first.
+FND-000264	medium	discrepancy	decision_issue	shrincs-state-store-policy	Both findings depend on the same policy question: what guarantees the state store must provide and what the signer does when they cannot be met. Falling back to stateless can conflict with fail-closed expectations, so this needs a maintainer decision before code is written.
+FND-000347	low	discrepancy	draft_pr	shrincs-key-shape-and-import-validation	Both findings are explicit R1 conformance checks with clear pass/fail tests.
+FND-000505	low	docs	decision_issue	shrincs-fault-and-reuse-defenses	The three findings are variants of the same decision: which runtime safeguards against faults and one-time-leaf reuse the wallet should enforce. They have performance, dependency and spec-alignment tradeoffs, and one involves a spec-text decision.
+FND-000539	medium	impl-bug	draft_pr	mr-descriptor-key-validation	Both are key-validation inconsistencies in the same descriptor files and are fixed and tested together.
+FND-000553	medium	docs	draft_pr	hybrid-descriptor-security-docs	This is a plain, unambiguous doc correction.
+FND-000687	low	impl-bug	draft_pr	reject-default-sighash-on-pqc-leaves	Both findings are about the same rule (no 0x00 on 0xc2 leaves) in the same signing and verification paths. The fix is unambiguous.
+FND-000785	low	impl-bug	draft_pr	harden-finalized-psbt-verifiers	The fixes and the missing negative tests all concern the same verifier functions and are grouped for review.
+FND-000788	informational	docs	draft_pr	restrict-psbt-sighash-types	The fix is specific and testable, and both findings touch the same functions and docs in src/p2mr/mod.rs, so they belong in one PR.
+FND-000801	medium	impl-bug	draft_pr	wallet-send-report-counters-on-failure	This is a specific, testable change to error reporting in one function.
+FND-000964	medium	impl-bug	draft_pr	harden-state-file-writes	All four findings are concrete fixes in FileStateStore's write path (plus the doc line that describes its symlink behaviour) and are verifiable with unit tests. They belong in one PR because they touch the same functions.
+FND-001047	low	discrepancy	decision_issue	shrincs-spec-conformance-and-hardening-policy	These need policy decisions about deviating from the reference, accepting a bounded security reduction, and paying a performance cost for fault resistance, rather than a single obvious patch.
+FND-001080	low	impl-bug	decision_issue	stack-and-dependency-robustness	The remedies range from rewrites to dependency patches, and the choice depends on the supported platforms and upstream plans.
+FND-001105	medium	sec	draft_pr	verify-p521-before-release	This is a clear code fix in one function group, verifiable with unit tests.
+FND-001133	low	impl-bug	draft_pr	validate-state-store-path-and-contents	These are small, unambiguous input-validation fixes in the same file, each with a direct unit test, so they fit one PR.
+FND-001587	low	impl-bug	draft_pr	state-write-portable-durability	Both findings are concrete bugs in the same write path of one file and are verifiable with unit tests, so they go in one PR.
+FND-001619	medium	sec	decision_issue	shrincs-fault-and-reuse-defenses	The three findings are variants of the same decision: which runtime safeguards against faults and one-time-leaf reuse the wallet should enforce. They have performance, dependency and spec-alignment tradeoffs, and one involves a spec-text decision.
+FND-001739	low	impl-bug	decision_issue	stack-and-dependency-robustness	The remedies range from rewrites to dependency patches, and the choice depends on the supported platforms and upstream plans.
+FND-001848	low	discrepancy	decision_issue	decide-wallet-vs-consensus-leaf-parsing	Neither finding has a settled fix. Each is a choice between strictness and consensus parity in the descriptor and PSBT layers.
+FND-001971	informational	vector-gap	dossier_only		It answers an internal task, relies on hypothetical mutants, and has no concrete fix in this repository. It is better kept in the dossier and raised upstream where the vectors are maintained.
+FND-001990	low	impl-bug	decision_issue	stateful-counter-spending-policy	Each fix changes which signatures the wallet produces, so the maintainers need to set the policy first (caller-selected leaf, threshold counting, signature cache, timelock checks). Code should follow that decision.
+FND-002005	low	impl-bug	decision_issue	mixed-0xc0-0xc2-taproot-tree-policy	Both findings need a choice of semantics for mixed-leaf trees, so they are better settled in one discussion.
+FND-002239	medium	sec	decision_issue	shrincs-seed-derivation-policy	Every option changes the API or its security assumptions (reject non-master keys, change derivation, or doc-only), so a design decision is needed before writing code.
+FND-002281	low	impl-bug	decision_issue	psbt-prevout-policy	The fix for ANYONECANPAY changes behaviour in six callers and has no concrete fix hint. The hashing cost fix could be a size limit, a shared cache, or a change to the sighash cache, and each has different compatibility effects.
+FND-002799	low	impl-bug	draft_pr	coin-selection-fallback-and-overflow-fixes	Both findings are in the coin-selection path and have clear expected behavior.
+FND-002862	informational	docs	draft_pr	fix-wallet-docs-change-reuse-and-fee-guide	These are documentation-only changes that need no design decision.
+FND-003030	low	impl-bug	draft_pr	sign-mux-schnorr-verify-and-provider	All three findings are in the same signer function and share one theme: do not trust or choke on existing signature and key state. The new negative tests verify the fix.
+FND-003121	informational	vector-gap	draft_pr	strengthen-shrincs-mutation-tests	All three findings are test-coverage gaps in the same test files, and each fix is a deterministic test addition.
+FND-003141	low	impl-bug	draft_pr	harden-wallet-file-io	All three findings concern the same load and save pair in the same example file and can be fixed and tested together.
+FND-003257	low	docs	draft_pr	clarify-state-and-example-docs	These are all text or output-only corrections with no behavior change. They are bundled into one low-risk PR.
+FND-003328	informational	vector-gap	draft_pr	p2mr-verifier-and-descriptor-tests	These are pure test additions around the same module, with no behavioral change.
+FND-003947	medium	sec	draft_pr	restrict-psbt-sighash-types	The fix is specific and testable, and both findings touch the same functions and docs in src/p2mr/mod.rs, so they belong in one PR.
+FND-003948	low	impl-bug	draft_pr	panic-free-public-verifier-helpers	A mechanical hardening change with a clear test.
+FND-004229	informational	vector-gap	draft_pr	enforce-ctx-length-at-runtime	Both findings concern the 255-byte context limit, and the test fix and code fix reinforce each other.
+FND-004238	low	sec	decision_issue	mixed-0xc0-0xc2-taproot-tree-policy	Both findings need a choice of semantics for mixed-leaf trees, so they are better settled in one discussion.
+FND-004239	low	impl-bug	draft_pr	preflight-psbt-before-reserve	The fix is specific and independently testable. It is distinct from the broader counter-lifecycle design questions, and it works whichever sighash policy is chosen.
+FND-004356	low	impl-bug	draft_pr	psbt-prevouts-use-get-utxo-for	The finding and its test gap target the same function. Both are covered by one reviewable change.
+FND-004363	low	impl-bug	draft_pr	foreign-p2mr-utxo-taproot-check	The fix is a single predicate change with a clear test.
+FND-004480	informational	vector-gap	draft_pr	p2mr-verifier-and-descriptor-tests	These are pure test additions around the same module, with no behavioral change.
+FND-004595	informational	vector-gap	draft_pr	p521-vector-test-hardening	All four findings are test-only additions to the same P-521 test files and can be verified with mutation checks.
+FND-004739	informational	vector-gap	draft_pr	harden-finalized-psbt-verifiers	The fixes and the missing negative tests all concern the same verifier functions and are grouped for review.
+FND-004872	low	impl-bug	decision_issue	shrincs-weight-estimation-policy	Each fix trades accuracy against over-payment or changes API semantics, such as whether sizes include the sighash byte or foreign inputs are adjustable. One shared policy should settle all three.
+FND-004926	informational	vector-gap	draft_pr	harden-p2mr-leaf-discovery	All three findings concern which inputs and leaves the signer considers, in the same helper functions. They can be tested together.
+FND-004995	informational	vector-gap	draft_pr	add-signer-safety-tests	These are test-only vector gaps around signer guards, and they share a test file, so they fit one PR.
+FND-005136	low	impl-bug	draft_pr	harden-finalized-psbt-verifiers	The fixes and the missing negative tests all concern the same verifier functions and are grouped for review.
+FND-005228	informational	vector-gap	draft_pr	shrincs-negative-path-tests	These are test-only additions in the same crate and test files, and each can be shown to catch a deleted guard.
+FND-005868	informational	vector-gap	draft_pr	harden-finalized-psbt-verifiers	The fixes and the missing negative tests all concern the same verifier functions and are grouped for review.
+FND-005974	low	impl-bug	draft_pr	require-control-block-leaf-version	This is a narrow check with a clear fix and a test. It touches the signer and finalizer but not the sign_mux_schnorr changes, so it can be reviewed separately.
+FND-005991	informational	vector-gap	draft_pr	psbt-prevouts-use-get-utxo-for	The finding and its test gap target the same function. Both are covered by one reviewable change.
+FND-006021	informational	docs	draft_pr	export-core-compat-and-readme	These are two small, unambiguous edits with no design question. The README change is trivial, so it rides along with the export fix instead of getting its own PR.
+FND-006558	low	impl-bug	draft_pr	export-core-compat-and-readme	These are two small, unambiguous edits with no design question. The README change is trivial, so it rides along with the export fix instead of getting its own PR.
+FND-006862	low	impl-bug	draft_pr	spend-fee-rate-and-budget	Both findings are pre-signing checks in the Spend flow of the same file. They are fixed by validating and sizing before counters are reserved.
+FND-007150	informational	impl-bug	draft_pr	regtest-load-target-wallet	This is a test-only fix.
+FND-007174	informational	impl-bug	draft_pr	harden-p2mr-vectors-test	These are concrete fixes confined to a single test file and function group, so they belong in one PR.
+FND-008837	informational	impl-bug	draft_pr	fix-crate-manifest-metadata-and-toolchain-tip	These are small metadata and documentation edits in the same manifests and READMEs, so they fit one PR.
+FND-009140	low	impl-bug	decision_issue	decide-wallet-vs-consensus-leaf-parsing	Neither finding has a settled fix. Each is a choice between strictness and consensus parity in the descriptor and PSBT layers.
+FND-009379	medium	impl-bug	draft_pr	sign-mux-schnorr-verify-and-provider	All three findings are in the same signer function and share one theme: do not trust or choke on existing signature and key state. The new negative tests verify the fix.
+FND-010148	medium	impl-bug	draft_pr	state-write-portable-durability	Both findings are concrete bugs in the same write path of one file and are verifiable with unit tests, so they go in one PR.
+FND-010170	low	impl-bug	draft_pr	enforce-ctx-length-at-runtime	Both findings concern the 255-byte context limit, and the test fix and code fix reinforce each other.
+FND-010513	low	impl-bug	dossier_only		The fix belongs in a different repository, and the bdk-dev behavior it relies on is existing, documented behavior.
+FND-010600	informational	vector-gap	draft_pr	add-signer-safety-tests	These are test-only vector gaps around signer guards, and they share a test file, so they fit one PR.
+FND-010836	medium	impl-bug	draft_pr	shrincs-signer-counter-hygiene	All three are concrete counter-handling bugs in the same signer code, with straightforward unit tests.
+FND-011228	low	impl-bug	draft_pr	sync-until-no-new-spends	The fix is specific and testable, and it touches a single subsystem.
+FND-011887	low	impl-bug	draft_pr	validate-state-store-path-and-contents	These are small, unambiguous input-validation fixes in the same file, each with a direct unit test, so they fit one PR.
+FND-011920	low	impl-bug	decision_issue	stateful-counter-spending-policy	Each fix changes which signatures the wallet produces, so the maintainers need to set the policy first (caller-selected leaf, threshold counting, signature cache, timelock checks). Code should follow that decision.
+FND-012016	low	impl-bug	draft_pr	per-key-shrincs-size-in-weight-estimates	These findings share the same estimator code, so one PR is easier to review than three.
+FND-013364	low	impl-bug	decision_issue	shrincs-signer-max-leaves-configuration	The finding has no fix hint and the fix changes the public API, so it needs a maintainer choice first.
+FND-013592	informational	vector-gap	draft_pr	strengthen-shrincs-mutation-tests	All three findings are test-coverage gaps in the same test files, and each fix is a deterministic test addition.
+FND-013743	informational	vector-gap	draft_pr	harden-finalized-psbt-verifiers	The fixes and the missing negative tests all concern the same verifier functions and are grouped for review.
+FND-013818	medium	discrepancy	draft_pr	mr-descriptor-key-validation	Both are key-validation inconsistencies in the same descriptor files and are fixed and tested together.
+FND-013867	low	impl-bug	decision_issue	resource-limits-and-worst-case-sizing-policy	For each finding there are multiple valid resolutions (lower the spec domain vs raise the implementation limit, reject vs warn, optimistic vs worst-case fee assumption), so a maintainer decision must come before code.
+FND-014289	low	impl-bug	decision_issue	rbf-absolute-fee-floor-policy	Raising the fee changes what the caller asked for, which is a policy choice. The behaviour has to be decided before code is written.
+FND-014965	low	impl-bug	draft_pr	signature-size-estimate-include-sighash-byte	The fix is a one-line change plus docs and a test. It is independently verifiable.
+FND-015026	informational	vector-gap	draft_pr	per-key-shrincs-size-in-weight-estimates	These findings share the same estimator code, so one PR is easier to review than three.
+FND-016271	informational	docs	draft_pr	clarify-state-and-example-docs	These are all text or output-only corrections with no behavior change. They are bundled into one low-risk PR.
+FND-016589	informational	vector-gap	draft_pr	add-size-estimate-and-sighash-tests	All three are test-only additions with exact expected values from the findings, covering the same size-estimate and sighash code.
+FND-016760	informational	vector-gap	draft_pr	wallet-hybrid-and-recovery-vectors	These are test-only additions with no behavior change, so they are safe to batch into one review.
+FND-016878	informational	docs	draft_pr	clarify-p521-and-shrincs-doc-comments	Both findings are documentation-only edits that need no behavior change and can be reviewed together.
+FND-016988	informational	vector-gap	draft_pr	p2mr-fee-setting-tests	Both findings test fee estimation in the same builder with similar harnesses, and need no production code change.
+FND-017075	informational	vector-gap	draft_pr	wallet-hybrid-and-recovery-vectors	These are test-only additions with no behavior change, so they are safe to batch into one review.
+FND-017837	informational	vector-gap	draft_pr	wallet-hybrid-and-recovery-vectors	These are test-only additions with no behavior change, so they are safe to batch into one review.
+FND-017917	informational	docs	draft_pr	fix-wallet-docs-change-reuse-and-fee-guide	These are documentation-only changes that need no design decision.
+FND-018014	informational	impl-bug	decision_issue	foreign-utxo-and-txbuilder-api-contracts	All three involve public API contract and compatibility choices: inherit the computed sequence or keep MAX, panic or return Result, and which error type. Code should wait for the decision.
+FND-018101	informational	vector-gap	draft_pr	add-size-estimate-and-sighash-tests	All three are test-only additions with exact expected values from the findings, covering the same size-estimate and sighash code.
+FND-018339	informational	vector-gap	draft_pr	p2mr-fee-setting-tests	Both findings test fee estimation in the same builder with similar harnesses, and need no production code change.
+FND-018423	medium	sec	draft_pr	harden-state-file-writes	All four findings are concrete fixes in FileStateStore's write path (plus the doc line that describes its symlink behaviour) and are verifiable with unit tests. They belong in one PR because they touch the same functions.
+FND-018539	informational	discrepancy	draft_pr	clarify-state-and-example-docs	These are all text or output-only corrections with no behavior change. They are bundled into one low-risk PR.
+FND-018635	informational	vector-gap	draft_pr	add-compact-fee-estimate-test	This is a specific, independently verifiable test addition in one file.
+FND-018731	informational	vector-gap	draft_pr	p521-vector-test-hardening	All four findings are test-only additions to the same P-521 test files and can be verified with mutation checks.
+FND-018787	informational	docs	draft_pr	clarify-p521-and-shrincs-doc-comments	Both findings are documentation-only edits that need no behavior change and can be reviewed together.
+FND-019424	low	impl-bug	draft_pr	shrincs-signer-counter-hygiene	All three are concrete counter-handling bugs in the same signer code, with straightforward unit tests.
+FND-019425	low	impl-bug	dossier_only		It duplicates FND-065454 (same function, same race, same effect), so it is recorded in the dossier only.
+FND-019652	low	impl-bug	draft_pr	harden-p2mr-leaf-discovery	All three findings concern which inputs and leaves the signer considers, in the same helper functions. They can be tested together.
+FND-019766	low	impl-bug	draft_pr	apply-evicted-txs-skip-confirmed	The fix is a one-line filter with a clear regression test.
+FND-020161	low	impl-bug	draft_pr	create-tx-checked-arithmetic	This is a mechanical hardening change with a clear test.
+FND-020262	low	impl-bug	draft_pr	derive-change-spk-and-keychain-mapping	Both are small, unambiguous fixes in the same file around keychain and script derivation, and unit tests can verify them.
+FND-020361	low	impl-bug	draft_pr	derive-change-spk-and-keychain-mapping	Both are small, unambiguous fixes in the same file around keychain and script derivation, and unit tests can verify them.
+FND-020409	informational	docs	draft_pr	fix-crate-manifest-metadata-and-toolchain-tip	These are small metadata and documentation edits in the same manifests and READMEs, so they fit one PR.
+FND-020483	low	docs	draft_pr	harden-state-file-writes	All four findings are concrete fixes in FileStateStore's write path (plus the doc line that describes its symlink behaviour) and are verifiable with unit tests. They belong in one PR because they touch the same functions.
+FND-020689	low	impl-bug	decision_issue	stateful-counter-spending-policy	Each fix changes which signatures the wallet produces, so the maintainers need to set the policy first (caller-selected leaf, threshold counting, signature cache, timelock checks). Code should follow that decision.
+FND-020820	low	impl-bug	draft_pr	reject-conflicting-inputs-in-create-psbt	Both findings concern input validation in the same create_psbt_with_rng path, and the fixes are specific and testable.
+FND-020904	low	impl-bug	decision_issue	shrincs-fault-and-reuse-defenses	The three findings are variants of the same decision: which runtime safeguards against faults and one-time-leaf reuse the wallet should enforce. They have performance, dependency and spec-alignment tradeoffs, and one involves a spec-text decision.
+FND-020916	low	sec	draft_pr	fee-bump-preserve-locktime-and-avoid-self-confli	Both changes are in build_fee_bump and the TxParams it constructs.
+FND-020917	low	impl-bug	draft_pr	validate-timelock-and-sequence-requirements	All three are small, deterministic validation fixes on the same timelock/sequence path.
+FND-020925	informational	docs	draft_pr	fix-regtest-guide-data-dir	This is a small, unambiguous documentation fix across two sibling files, so it is one PR.
+FND-021005	low	sec	draft_pr	zeroize-shrincs-seed-copies	The fix is concrete and local, and it extends scrubbing that the code already does elsewhere.
+FND-021096	low	sec	decision_issue	finalizer-verification-policy	Whether the finalizer should verify signatures is a policy and behavior-compatibility decision.
+FND-021204	low	impl-bug	draft_pr	reject-conflicting-inputs-in-create-psbt	Both findings concern input validation in the same create_psbt_with_rng path, and the fixes are specific and testable.
+FND-021287	low	impl-bug	decision_issue	relay-policy-enforcement-scope	These need a policy decision on whether the wallet models node relay policy, which values it uses, and what metadata it records, before any implementation. They are grouped because they all concern relay-policy modeling in fee bumping and v3 selection.
+FND-021291	low	sec	decision_issue	foreign-utxo-and-txbuilder-api-contracts	All three involve public API contract and compatibility choices: inherit the computed sequence or keep MAX, panic or return Result, and which error type. Code should wait for the decision.
+FND-021426	low	impl-bug	draft_pr	fix-rbf-descendant-fee-floor	Both findings are in the same function and the same fee-floor computation, so one PR is easier to review.
+FND-021464	informational	vector-gap	draft_pr	strengthen-state-store-tests	All six findings are test-only additions to the same module and share one helper. They are best reviewed as one change.
+FND-021533	low	impl-bug	draft_pr	txbuilder-utxo-dedupe-and-confirmation-filter	Both are TxBuilder API-contract bugs with a specific fix.
+FND-021541	low	impl-bug	draft_pr	harden-wallet-file-io	All three findings concern the same load and save pair in the same example file and can be fixed and tested together.
+FND-021622	low	impl-bug	draft_pr	fix-fullynoded-export-height-and-checksum	Both bugs are in the FullyNodedExport code path and have simple fixes.
+FND-021637	low	impl-bug	decision_issue	relay-policy-enforcement-scope	These need a policy decision on whether the wallet models node relay policy, which values it uses, and what metadata it records, before any implementation. They are grouped because they all concern relay-policy modeling in fee bumping and v3 selection.
+FND-021684	low	impl-bug	draft_pr	harden-psbt-input-and-output-metadata	All four findings concern correct and safe PSBT construction and finalization, so they fit one PR.
+FND-021701	low	sec	draft_pr	harden-psbt-input-and-output-metadata	All four findings concern correct and safe PSBT construction and finalization, so they fit one PR.
+FND-021702	low	impl-bug	decision_issue	relay-policy-enforcement-scope	These need a policy decision on whether the wallet models node relay policy, which values it uses, and what metadata it records, before any implementation. They are grouped because they all concern relay-policy modeling in fee bumping and v3 selection.
+FND-021758	low	sec	draft_pr	harden-psbt-input-and-output-metadata	All four findings concern correct and safe PSBT construction and finalization, so they fit one PR.
+FND-021776	low	impl-bug	decision_issue	fee-estimate-vs-actual-signature-size	The findings share one root cause, but the fix depends on API and ownership choices (reserve-early with leakage risk versus refuse-late). Maintainers need to choose before anyone writes code.
+FND-021850	low	impl-bug	dossier_only		The defect is outside this repository's scope. The signer.rs reference is incidental, so it is documented only.
+FND-021996	low	impl-bug	decision_issue	fee-estimate-vs-actual-signature-size	The findings share one root cause, but the fix depends on API and ownership choices (reserve-early with leakage risk versus refuse-late). Maintainers need to choose before anyone writes code.
+FND-022030	low	sec	decision_issue	timelock-planning-design	Both touch how timelock requirements and parameters flow through coin selection and planning, and they have several possible designs with API impact.
+FND-022094	low	impl-bug	draft_pr	fee-bump-preserve-locktime-and-avoid-self-confli	Both changes are in build_fee_bump and the TxParams it constructs.
+FND-022103	informational	vector-gap	draft_pr	strengthen-state-store-tests	All six findings are test-only additions to the same module and share one helper. They are best reviewed as one change.
+FND-022123	informational	impl-bug	draft_pr	preserve-confirmation-height-without-mtp	This is a small, isolated fix.
+FND-022124	low	impl-bug	decision_issue	load-params-descriptor-matching	Descriptor identity semantics and storage compatibility are maintainers' decisions.
+FND-022151	low	impl-bug	draft_pr	validate-timelock-and-sequence-requirements	All three are small, deterministic validation fixes on the same timelock/sequence path.
+FND-022412	low	impl-bug	draft_pr	validate-state-store-path-and-contents	These are small, unambiguous input-validation fixes in the same file, each with a direct unit test, so they fit one PR.
+FND-022521	low	impl-bug	decision_issue	shrincs-internals-api-and-preconditions	Hiding the module, panicking or returning errors changes the public API and is a maintainer policy choice. The three findings are variations of the same question, so one issue covers them.
+FND-023083	low	impl-bug	decision_issue	taproot-planning-for-unspendable-keys-and-script	Both findings are about how taproot planning interacts with the key and script paths. The fix can go in the estimator or in the wallet, so maintainers should pick the location and the semantics first.
+FND-024404	low	impl-bug	draft_pr	decide-change-and-fee-weight-accuracy	Both are objective arithmetic corrections in create_tx's fee and change code and are easily unit-tested.
+FND-024664	informational	vector-gap	draft_pr	strengthen-state-store-tests	All six findings are test-only additions to the same module and share one helper. They are best reviewed as one change.
+FND-024682	informational	vector-gap	draft_pr	strengthen-state-store-tests	All six findings are test-only additions to the same module and share one helper. They are best reviewed as one change.
+FND-025175	informational	vector-gap	draft_pr	add-signer-safety-tests	These are test-only vector gaps around signer guards, and they share a test file, so they fit one PR.
+FND-025236	informational	vector-gap	draft_pr	add-size-estimate-and-sighash-tests	All three are test-only additions with exact expected values from the findings, covering the same size-estimate and sighash code.
+FND-025241	low	impl-bug	draft_pr	verify-and-randomize-mux-schnorr	Verification and aux randomness are unambiguous local changes. The hardened-derivation part is deferred, so this does not need a decision issue.
+FND-025472	informational	vector-gap	draft_pr	p521-vector-test-hardening	All four findings are test-only additions to the same P-521 test files and can be verified with mutation checks.
+FND-025476	low	impl-bug	draft_pr	reject-default-sighash-on-pqc-leaves	Both findings are about the same rule (no 0x00 on 0xc2 leaves) in the same signing and verification paths. The fix is unambiguous.
+FND-025478	low	sec	decision_issue	state-store-identity-model	Changing the key identity alters the persisted layout and public trait API. That is an upstream design choice, not a mechanical edit.
+FND-025480	low	impl-bug	draft_pr	reject-duplicate-keys-in-descriptors	Same root cause (key identity) and same fix across two layers.
+FND-026084	informational	docs	draft_pr	harden-p2mr-leaf-discovery	All three findings concern which inputs and leaves the signer considers, in the same helper functions. They can be tested together.
+FND-028359	informational	sec	dossier_only		Both findings confirm the code is correct and carry no actionable fix, so no PR or issue is needed.
+FND-028622	low	docs	draft_pr	file-state-store-lock-docs	This is a documentation-only edit.
+FND-029047	informational	vector-gap	draft_pr	strengthen-shrincs-mutation-tests	All three findings are test-coverage gaps in the same test files, and each fix is a deterministic test addition.
+FND-029110	informational	vector-gap	draft_pr	p521-vector-test-count-rejections	The change is a small test-only edit that can be verified by deleting rejection rows.
+FND-029197	low	impl-bug	decision_issue	taproot-planning-for-unspendable-keys-and-script	Both findings are about how taproot planning interacts with the key and script paths. The fix can go in the estimator or in the wallet, so maintainers should pick the location and the semantics first.
+FND-029253	informational	impl-bug	draft_pr	derive-fors-digest-sizes	Both findings are about hard-coded digest sizes in the same function and file. The fix is small and can be checked with the existing vectors and compile-time assertions.
+FND-029272	medium	impl-bug	draft_pr	fee-bump-single-keychain-change	The fix is concrete and unit-testable, with a clear fix hint.
+FND-029458	informational	sec	dossier_only		The finding itself says nothing needs fixing.
+FND-029708	informational	docs	dossier_only		This is a confirmation note and not a bug, so it is recorded in the dossier only.
+FND-029921	low	impl-bug	draft_pr	txbuilder-utxo-dedupe-and-confirmation-filter	Both are TxBuilder API-contract bugs with a specific fix.
+FND-029993	low	impl-bug	decision_issue	timelock-planning-design	Both touch how timelock requirements and parameters flow through coin selection and planning, and they have several possible designs with API impact.
+FND-030255	low	impl-bug	draft_pr	decide-change-and-fee-weight-accuracy	Both are objective arithmetic corrections in create_tx's fee and change code and are easily unit-tested.
+FND-030270	low	impl-bug	draft_pr	coin-selection-fallback-and-overflow-fixes	Both findings are in the coin-selection path and have clear expected behavior.
+FND-030484	low	impl-bug	decision_issue	wallet-event-conflict-semantics	Event classification is a public-facing semantic contract with multiple valid answers, so maintainers should decide before code is written.
+FND-030542	low	impl-bug	draft_pr	tap-stack-depth-tracking	The fix is concrete and verifiable with unit tests. It is a single-function change.
+FND-030564	informational	docs	dossier_only		Both findings confirm the code is correct and carry no actionable fix, so no PR or issue is needed.
+FND-030744	low	impl-bug	decision_issue	relay-policy-enforcement-scope	These need a policy decision on whether the wallet models node relay policy, which values it uses, and what metadata it records, before any implementation. They are grouped because they all concern relay-policy modeling in fee bumping and v3 selection.
+FND-030751	medium	impl-bug	draft_pr	reject-duplicate-keys-in-descriptors	Same root cause (key identity) and same fix across two layers.
+FND-030770	low	impl-bug	draft_pr	fix-rbf-descendant-fee-floor	Both findings are in the same function and the same fee-floor computation, so one PR is easier to review.
+FND-030776	low	impl-bug	draft_pr	spend-fee-rate-and-budget	Both findings are pre-signing checks in the Spend flow of the same file. They are fixed by validating and sizing before counters are reserved.
+FND-030873	informational	vector-gap	draft_pr	p521-noncanonical-r-vectors	Pure test-vector addition with a specified recipe.
+FND-030965	informational	docs	dossier_only		Both are informational corrections to external review records, with no change to this repository.
+FND-031083	informational	discrepancy	dossier_only		This fixes a miscount in a review note, not the code.
+FND-031102	informational	vector-gap	draft_pr	sign-mux-schnorr-verify-and-provider	All three findings are in the same signer function and share one theme: do not trust or choke on existing signature and key state. The new negative tests verify the fix.
+FND-031245	low	impl-bug	draft_pr	fix-fullynoded-export-height-and-checksum	Both bugs are in the FullyNodedExport code path and have simple fixes.
+FND-031331	low	impl-bug	draft_pr	harden-psbt-input-and-output-metadata	All four findings concern correct and safe PSBT construction and finalization, so they fit one PR.
+FND-031341	informational	vector-gap	draft_pr	shrincs-negative-path-tests	These are test-only additions in the same crate and test files, and each can be shown to catch a deleted guard.
+FND-031343	informational	vector-gap	draft_pr	strengthen-state-store-tests	All six findings are test-only additions to the same module and share one helper. They are best reviewed as one change.
+FND-031421	informational	vector-gap	draft_pr	p521-vector-test-hardening	All four findings are test-only additions to the same P-521 test files and can be verified with mutation checks.
+FND-032011	informational	impl-bug	draft_pr	derive-fors-digest-sizes	Both findings are about hard-coded digest sizes in the same function and file. The fix is small and can be checked with the existing vectors and compile-time assertions.
+FND-032818	informational	vector-gap	draft_pr	shrincs-negative-path-tests	These are test-only additions in the same crate and test files, and each can be shown to catch a deleted guard.
+FND-034017	low	impl-bug	decision_issue	shrincs-spec-conformance-and-hardening-policy	These need policy decisions about deviating from the reference, accepting a bounded security reduction, and paying a performance cost for fault resistance, rather than a single obvious patch.
+FND-039468	low	impl-bug	decision_issue	shrincs-weight-estimation-policy	Each fix trades accuracy against over-payment or changes API semantics, such as whether sizes include the sighash byte or foreign inputs are adjustable. One shared policy should settle all three.
+FND-039725	low	impl-bug	decision_issue	stateful-counter-spending-policy	Each fix changes which signatures the wallet produces, so the maintainers need to set the policy first (caller-selected leaf, threshold counting, signature cache, timelock checks). Code should follow that decision.
+FND-040635	informational	discrepancy	dossier_only		The first is an internal correction of a review claim, and the second targets spec text or a component outside this repository. Neither is an actionable change in this repo.
+FND-044157	low	discrepancy	decision_issue	decide-annex-handling-policy	These are three views of the same missing cross-layer rule. Consensus, policy and wallet changes all depend on the answer, so it cannot be a single PR.
+FND-044167	low	impl-bug	draft_pr	filter-leaves-before-loading-prevouts	Two findings describe the same ordering flaw in two sibling functions. The fix is specific and testable.
+FND-045924	low	impl-bug	draft_pr	filter-leaves-before-loading-prevouts	Two findings describe the same ordering flaw in two sibling functions. The fix is specific and testable.
+FND-048562	informational	discrepancy	dossier_only		It corrects the review record's own conclusion and proposes no code change in the pinned codebase.
+FND-050552	low	impl-bug	decision_issue	foreign-utxo-and-txbuilder-api-contracts	All three involve public API contract and compatibility choices: inherit the computed sequence or keep MAX, panic or return Result, and which error type. Code should wait for the decision.
+FND-053651	low	impl-bug	draft_pr	atomic-last-spend-write	Both findings concern the same single write call after signing and are fixed by one helper.
+FND-053663	low	impl-bug	draft_pr	atomic-last-spend-write	Both findings concern the same single write call after signing and are fixed by one helper.
+FND-053677	low	impl-bug	draft_pr	harden-wallet-file-io	All three findings concern the same load and save pair in the same example file and can be fixed and tested together.
+FND-053901	informational	vector-gap	dossier_only		It corrects the dossier's own census table and does not propose a change to the codebase.
+FND-056088	informational	docs	draft_pr	clarify-state-and-example-docs	These are all text or output-only corrections with no behavior change. They are bundled into one low-risk PR.
+FND-065257	informational	sec	decision_issue	pqc-spec-and-policy-interop	These are upstream spec or protocol policy questions that no bdk-dev code change can settle alone. Some of the affected code lives outside this repo, so they need a maintainer decision first.
+FND-065276	medium	sec	decision_issue	pqc-spec-and-policy-interop	These are upstream spec or protocol policy questions that no bdk-dev code change can settle alone. Some of the affected code lives outside this repo, so they need a maintainer decision first.
+FND-065290	medium	math	dossier_only		These are variant-only or internal-model corrections with no actionable defect in the pinned code, so they are documented in the dossier without a PR or issue.
+FND-065296	medium	discrepancy	draft_pr	harden-fxmss-internals-guards	All three findings are small guard additions in the same hashing/tree module, each covered by a boundary unit test.
+FND-065298	medium	impl-bug	draft_pr	harden-fxmss-internals-guards	All three findings are small guard additions in the same hashing/tree module, each covered by a boundary unit test.
+FND-065304	medium	discrepancy	dossier_only		These are variant-only analyses of mutations rather than defects in the current code.
+FND-065306	medium	vector-gap	dossier_only		These are variant-only analyses of mutations rather than defects in the current code.
+FND-065307	medium	impl-bug	decision_issue	resource-limits-and-worst-case-sizing-policy	For each finding there are multiple valid resolutions (lower the spec domain vs raise the implementation limit, reject vs warn, optimistic vs worst-case fee assumption), so a maintainer decision must come before code.
+FND-065318	medium	impl-bug	draft_pr	harden-fxmss-internals-guards	All three findings are small guard additions in the same hashing/tree module, each covered by a boundary unit test.
+FND-065337	medium	impl-bug	decision_issue	base-2b-input-contract	Restricting the contract and widening the return type both fix the truncation but change the public helper differently. That is an API decision.
+FND-065354	medium	vector-gap	decision_issue	decide-annex-handling-policy	These are three views of the same missing cross-layer rule. Consensus, policy and wallet changes all depend on the answer, so it cannot be a single PR.
+FND-065360	medium	impl-bug	draft_pr	shrincs-key-shape-and-import-validation	Both findings are explicit R1 conformance checks with clear pass/fail tests.
+FND-065361	medium	impl-bug	draft_pr	fix-taproot-multi-mux-weight-estimate	This is a concrete arithmetic bug with a precise boundary. The weight-estimation fix is independently testable.
+FND-065378	low	sec	decision_issue	file-state-store-filesystem-guarantees	Both findings concern the same lock-then-read-then-write window. The fix hints offer alternatives (hold the directory identity, hold the lock file open, or declare the environment unsupported), so a maintainer must pick one first.
+FND-065385	informational	sec	dossier_only		The first is an internal correction of a review claim, and the second targets spec text or a component outside this repository. Neither is an actionable change in this repo.
+FND-065416	low	impl-bug	decision_issue	psbt-prevout-policy	The fix for ANYONECANPAY changes behaviour in six callers and has no concrete fix hint. The hashing cost fix could be a size limit, a shared cache, or a change to the sighash cache, and each has different compatibility effects.
+FND-065419	low	math	decision_issue	shrincs-spec-conformance-and-hardening-policy	These need policy decisions about deviating from the reference, accepting a bounded security reduction, and paying a performance cost for fault resistance, rather than a single obvious patch.
+FND-065454	medium	sec	draft_pr	shrincs-signer-counter-hygiene	All three are concrete counter-handling bugs in the same signer code, with straightforward unit tests.
+FND-065456	medium	discrepancy	draft_pr	fix-mpc-hgrind-padding	The spec defines the layout, so this is a mechanical fix with a clear verification vector.
+FND-065460	medium	impl-bug	draft_pr	ledger-build-rerun-if-changed	A single-file, unambiguous build fix that can be verified directly.
+FND-065464	medium	docs	dossier_only		One is an internal rebuttal of a prior analysis and the other concerns faucet infrastructure outside the code under review, so neither warrants a PR or issue.
+FND-065468	medium	vector-gap	draft_pr	per-key-shrincs-size-in-weight-estimates	These findings share the same estimator code, so one PR is easier to review than three.
+FND-065482	medium	vector-gap	dossier_only		One is an internal rebuttal of a prior analysis and the other concerns faucet infrastructure outside the code under review, so neither warrants a PR or issue.
+FND-065492	medium	discrepancy	decision_issue	shrincs-weight-estimation-policy	Each fix trades accuracy against over-payment or changes API semantics, such as whether sizes include the sighash byte or foreign inputs are adjustable. One shared policy should settle all three.
+FND-065494	medium	impl-bug	decision_issue	stale-lock-and-crash-recovery-policy	The fixes trade off fail-closed safety against availability and may need a spec change. The three findings are one policy question about the lock lifecycle.
+FND-065495	medium	math	decision_issue	decide-stateful-counter-burn-policy	The findings give no concrete fix. The right answer depends on the state-store guarantees the project wants, so the policy has to be settled before code is written.
+FND-065497	medium	impl-bug	decision_issue	stale-lock-and-crash-recovery-policy	The fixes trade off fail-closed safety against availability and may need a spec change. The three findings are one policy question about the lock lifecycle.
+FND-065500	medium	impl-bug	decision_issue	shrincs-internals-api-and-preconditions	Hiding the module, panicking or returning errors changes the public API and is a maintainer policy choice. The three findings are variations of the same question, so one issue covers them.
+FND-065501	medium	sec	decision_issue	fee-estimate-vs-actual-signature-size	The findings share one root cause, but the fix depends on API and ownership choices (reserve-early with leakage risk versus refuse-late). Maintainers need to choose before anyone writes code.
+FND-065502	medium	impl-bug	decision_issue	decide-stateful-counter-burn-policy	The findings give no concrete fix. The right answer depends on the state-store guarantees the project wants, so the policy has to be settled before code is written.
+FND-065509	medium	sec	dossier_only		These are variant-only or internal-model corrections with no actionable defect in the pinned code, so they are documented in the dossier without a PR or issue.
+FND-065519	medium	sec	decision_issue	stale-lock-and-crash-recovery-policy	The fixes trade off fail-closed safety against availability and may need a spec change. The three findings are one policy question about the lock lifecycle.
+FND-065521	medium	discrepancy	decision_issue	decide-annex-handling-policy	These are three views of the same missing cross-layer rule. Consensus, policy and wallet changes all depend on the answer, so it cannot be a single PR.
+FND-065526	medium	math	dossier_only		These are variant-only or internal-model corrections with no actionable defect in the pinned code, so they are documented in the dossier without a PR or issue.
+FND-065536	medium	discrepancy	decision_issue	resource-limits-and-worst-case-sizing-policy	For each finding there are multiple valid resolutions (lower the spec domain vs raise the implementation limit, reject vs warn, optimistic vs worst-case fee assumption), so a maintainer decision must come before code.
+FND-065538	medium	impl-bug	decision_issue	shrincs-state-store-policy	Both findings depend on the same policy question: what guarantees the state store must provide and what the signer does when they cannot be met. Falling back to stateless can conflict with fail-closed expectations, so this needs a maintainer decision before code is written.
+FND-065545	low	discrepancy	decision_issue	shrincs-internals-api-and-preconditions	Hiding the module, panicking or returning errors changes the public API and is a maintainer policy choice. The three findings are variations of the same question, so one issue covers them.
+FND-065698	informational	discrepancy	draft_pr	clarify-state-and-example-docs	These are all text or output-only corrections with no behavior change. They are bundled into one low-risk PR.
+FND-066030	low	impl-bug	decision_issue	file-state-store-filesystem-guarantees	Both findings concern the same lock-then-read-then-write window. The fix hints offer alternatives (hold the directory identity, hold the lock file open, or declare the environment unsupported), so a maintainer must pick one first.
+FND-067628	informational	vector-gap	draft_pr	strengthen-state-store-tests	All six findings are test-only additions to the same module and share one helper. They are best reviewed as one change.
+FND-068149	low	impl-bug	draft_pr	accept-nonminimal-leaf-pushes	Both findings have the same root cause, a one-line decoder change, and the same fix and test shape across two parallel parsers, so they belong in one PR.
+FND-068175	informational	docs	dossier_only		Both are informational corrections to external review records, with no change to this repository.
+FND-070165	low	impl-bug	draft_pr	accept-nonminimal-leaf-pushes	Both findings have the same root cause, a one-line decoder change, and the same fix and test shape across two parallel parsers, so they belong in one PR.
