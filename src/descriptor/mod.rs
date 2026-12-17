@@ -572,12 +572,13 @@ impl DescriptorMeta for ExtendedDescriptor {
             | DescriptorType::ShWpkh
             | DescriptorType::Tr
             | DescriptorType::Mr
+            | DescriptorType::Bare
                 if utxo.is_some()
                     && descriptor.script_pubkey() == utxo.as_ref().unwrap().script_pubkey =>
             {
                 Some(descriptor)
             }
-            DescriptorType::Bare | DescriptorType::Sh | DescriptorType::ShSortedMulti
+            DescriptorType::Sh | DescriptorType::ShSortedMulti
                 if psbt_input.redeem_script.is_some()
                     && &descriptor.explicit_script().unwrap()
                         == psbt_input.redeem_script.as_ref().unwrap() =>
@@ -728,6 +729,32 @@ mod test {
                 .derive_from_psbt_input(&psbt.inputs[0], psbt.get_utxo_for(0), &Secp256k1::new())
                 .is_some()
         );
+    }
+
+    #[test]
+    fn test_derive_from_psbt_input_bare_uses_script_pubkey() {
+        let descriptor = Descriptor::<DescriptorPublicKey>::from_str(
+            "pk(02b4632d08485ff1df2db55b9dafd23347d1c47a457072a1e87be26896549a8737)",
+        )
+        .unwrap();
+        let secp = Secp256k1::new();
+        let spk = descriptor.at_derivation_index(0).unwrap().script_pubkey();
+        let txout = bitcoin::TxOut {
+            value: bitcoin::Amount::from_sat(1_000),
+            script_pubkey: spk.clone(),
+        };
+
+        // A bare descriptor matches when the UTXO script_pubkey is its own script.
+        assert!(
+            descriptor
+                .derive_from_psbt_input(&psbt::Input::default(), Some(txout), &secp)
+                .is_some()
+        );
+
+        // A redeem_script alone must not match a bare descriptor.
+        let mut input = psbt::Input::default();
+        input.redeem_script = Some(spk);
+        assert!(descriptor.derive_from_psbt_input(&input, None, &secp).is_none());
     }
 
     #[test]
