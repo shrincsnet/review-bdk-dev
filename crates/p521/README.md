@@ -11,7 +11,14 @@ It is BIP 340 with these changes:
 * tagged hashes use SHA-512: `hash_tag(x) = SHA512(SHA512(tag) || SHA512(tag) || x)`;
 * the challenge is `int(hash_"P521Schnorr/challenge"(r || P || m))`, which needs no reduction
   because the order of the curve is above `2^512`;
-* a signature is `r || s`, 132 bytes, and messages can have any length.
+* a signature is `r || s`, 132 bytes, and messages can have any length;
+* when signing, the XOR of the secret key with the auxiliary hash is dropped, since a 66-byte key
+  and a 64-byte hash cannot be combined bytewise. Instead
+  `t = hash_"P521Schnorr/aux"(d || aux)` hashes the key and the auxiliary randomness together, and
+  two more hashes, `hash_"P521Schnorr/nonce"(0x00 || t || P || m)` and the same with `0x01`, give
+  1024 bits that are reduced modulo the curve order to form the nonce. The test
+  `sign_matches_the_reference_signer` in `tests/vectors.rs` (the first vector of `vectors.json`)
+  allows an exact comparison.
 
 ```rust
 use bdk_p521::SecretKey;

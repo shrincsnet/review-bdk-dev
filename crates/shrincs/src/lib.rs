@@ -542,9 +542,10 @@ pub fn keygen_with_limit(
 /// **The caller must ensure `state_ctr` is never used twice with the same key**, and must have
 /// durably recorded its consumption before calling this function.
 ///
-/// For a balanced tree, the authentication path is computed from scratch, which costs as many
-/// leaf computations as the tree has leaves. Trees above [`DEFAULT_MAX_LEAVES`] leaves are refused
-/// on the stateful path; see [`sign_with_limit`].
+/// For a balanced tree, the authentication path is computed from scratch by rebuilding every other
+/// leaf (the sibling subtrees); the selected leaf supplies a signature instead, so this costs one
+/// fewer leaf computation than the tree has leaves. Separately, trees above
+/// [`DEFAULT_MAX_LEAVES`] leaves are refused on the stateful path; see [`sign_with_limit`].
 pub fn sign(
     message: &[u8],
     ctx: &[u8],
