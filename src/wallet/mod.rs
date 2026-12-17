@@ -1374,7 +1374,10 @@ impl Wallet {
             .map(|u| bitcoin::TxIn {
                 previous_output: u.outpoint(),
                 script_sig: ScriptBuf::default(),
-                sequence: u.sequence().unwrap_or(n_sequence),
+                sequence: u
+                    .sequence()
+                    .or_else(|| params.input_sequences.get(&u.outpoint()).copied())
+                    .unwrap_or(n_sequence),
                 witness: Witness::new(),
             })
             .collect();
@@ -1627,6 +1630,19 @@ impl Wallet {
                 .map(|txout| (txout.script_pubkey, txout.value))
                 .collect(),
             utxos,
+            locktime: Some(tx.lock_time),
+            input_sequences: tx
+                .input
+                .iter()
+                .map(|txin| (txin.previous_output, txin.sequence))
+                .collect(),
+            replaced_txids: core::iter::once(txid)
+                .chain(
+                    self.tx_graph
+                        .graph()
+                        .walk_descendants(txid, |_, descendant| Some(descendant)),
+                )
+                .collect(),
             bumping_fee: Some(tx_builder::PreviousFee {
                 absolute: fee,
                 rate: fee_rate,
