@@ -2008,7 +2008,10 @@ impl Wallet {
                     let is_taproot = foreign_psbt_input
                         .witness_utxo
                         .as_ref()
-                        .map(|txout| txout.script_pubkey.is_p2tr())
+                        .map(|txout| {
+                            txout.script_pubkey.is_p2tr()
+                                || crate::p2mr::is_p2mr(&txout.script_pubkey)
+                        })
                         .unwrap_or(false);
                     if !is_taproot
                         && !params.only_witness_utxo
