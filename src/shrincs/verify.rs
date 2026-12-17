@@ -183,8 +183,7 @@ pub fn verify_mux_input<C: Verification>(
             continue;
         }
         let valid = match key {
-            MuxKey::Schnorr(xonly) => taproot::Signature::from_slice(sig)
-                .ok()
+            MuxKey::Schnorr(xonly) => parse_schnorr_signature(sig)
                 .and_then(|sig| {
                     let sighash = mux_sighash(
                         tx,
@@ -262,4 +261,35 @@ pub fn verify_finalized_psbt_input<C: Verification>(
         }
     }
     verify_mux_input(secp, &tx, input_index, &prevouts)
+}
+
+/// Parses a BIP 340 witness element: 64 bytes, or 65 bytes with a sighash type byte which, as in
+/// BIP 341, must not be `0x00`.
+fn parse_schnorr_signature(sig: &[u8]) -> Option<taproot::Signature> {
+    if sig.len() == 65 && sig.last() == Some(&0) {
+        return None;
+    }
+    taproot::Signature::from_slice(sig).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use bitcoin::TapSighashType;
+
+    use super::parse_schnorr_signature;
+
+    #[test]
+    fn schnorr_signature_rejects_explicit_zero_sighash_byte() {
+        let mut sig = [0u8; 65];
+        assert!(parse_schnorr_signature(&sig).is_none());
+
+        sig[64] = 1;
+        let parsed = parse_schnorr_signature(&sig).expect("SIGHASH_ALL is allowed");
+        assert_eq!(parsed.sighash_type, TapSighashType::All);
+
+        let parsed = parse_schnorr_signature(&sig[..64]).expect("64 bytes means the default");
+        assert_eq!(parsed.sighash_type, TapSighashType::Default);
+
+        assert!(parse_schnorr_signature(&[0u8; 66]).is_none());
+    }
 }

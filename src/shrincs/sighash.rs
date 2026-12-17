@@ -104,21 +104,33 @@ pub(crate) fn psbt_prevouts(psbt: &Psbt) -> Result<Vec<TxOut>, SighashError> {
         .collect()
 }
 
-/// The taproot sighash type requested by a PSBT input, [`TapSighashType::Default`] if none.
-pub(crate) fn psbt_sighash_type(
+/// The taproot sighash type requested by a PSBT input, `None` if the input does not request one.
+///
+/// Unlike [`psbt_sighash_type`] this tells an absent type from an explicit
+/// [`TapSighashType::Default`].
+pub(crate) fn psbt_explicit_sighash_type(
     psbt: &Psbt,
     input_index: usize,
-) -> Result<TapSighashType, SighashError> {
+) -> Result<Option<TapSighashType>, SighashError> {
     let input = psbt
         .inputs
         .get(input_index)
         .ok_or(SighashError::InputIndexOutOfRange(input_index))?;
     match input.sighash_type {
-        None => Ok(TapSighashType::Default),
+        None => Ok(None),
         Some(ty) => ty
             .taproot_hash_ty()
+            .map(Some)
             .map_err(|_| SighashError::InvalidSighashType),
     }
+}
+
+/// The taproot sighash type requested by a PSBT input, [`TapSighashType::Default`] if none.
+pub(crate) fn psbt_sighash_type(
+    psbt: &Psbt,
+    input_index: usize,
+) -> Result<TapSighashType, SighashError> {
+    Ok(psbt_explicit_sighash_type(psbt, input_index)?.unwrap_or(TapSighashType::Default))
 }
 
 #[cfg(test)]
@@ -186,6 +198,34 @@ mod test {
         assert_eq!(
             mux_sighash(&tx, 1, &prevouts, lh, 0x01, TapSighashType::Single),
             Err(SighashError::Unsignable)
+        );
+    }
+
+    #[test]
+    fn explicit_default_sighash_type_is_distinguished_from_none() {
+        use bitcoin::psbt::PsbtSighashType;
+
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![],
+        };
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        assert_eq!(psbt_explicit_sighash_type(&psbt, 0), Ok(None));
+        assert_eq!(psbt_sighash_type(&psbt, 0), Ok(TapSighashType::Default));
+
+        psbt.inputs[0].sighash_type = Some(PsbtSighashType::from_u32(0));
+        assert_eq!(
+            psbt_explicit_sighash_type(&psbt, 0),
+            Ok(Some(TapSighashType::Default))
+        );
+        assert_eq!(psbt_sighash_type(&psbt, 0), Ok(TapSighashType::Default));
+
+        psbt.inputs[0].sighash_type = Some(PsbtSighashType::from_u32(1));
+        assert_eq!(
+            psbt_explicit_sighash_type(&psbt, 0),
+            Ok(Some(TapSighashType::All))
         );
     }
 }
