@@ -351,6 +351,8 @@ fn many_inputs_use_distinct_one_time_keys_until_exhaustion() {
 
     let sizes = signer.next_signature_sizes(4).unwrap();
     assert_eq!(sizes, vec![548, 564, 564, 5777]);
+    // Asking for exactly the signatures left in the stateful tree stays on the stateful path.
+    assert_eq!(signer.max_next_signature_size(3).unwrap(), 565);
     assert_eq!(signer.max_next_signature_size(4).unwrap(), 5778);
 
     let fee_rate = FeeRate::from_sat_per_vb(1).unwrap();
@@ -488,6 +490,67 @@ fn explicit_sighash_type_is_appended_and_committed() {
             "{replacement:?}"
         );
     }
+}
+
+#[test]
+fn size_estimates_after_a_counter_was_used() {
+    // Depth 1: two stateful signatures, then the stateless fallback.
+    let structure = Structure::unbalanced(1);
+    let (secret_key, pk) = shrincs::scheme::keygen(&seed(12), structure).unwrap();
+    let mut store = MemoryStateStore::new();
+    store.register(&pk).unwrap();
+    // Use up the first counter.
+    assert!(store.reserve(&pk, structure).unwrap().is_some());
+    let signer = ShrincsSigner::new(secret_key, store);
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(1))
+    );
+
+    // One compact signature is left, followed by the stateless one.
+    assert_eq!(signer.next_signature_sizes(2).unwrap(), vec![548, 5777]);
+    assert_eq!(signer.max_next_signature_size(2).unwrap(), 5778);
+    // Asking does not consume state.
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(1))
+    );
+}
+
+#[test]
+fn hybrid_spend_with_a_non_default_sighash_type() {
+    let secp = Secp256k1::new();
+    let mut signer = ShrincsSigner::generate(
+        &seed(13),
+        Structure::balanced(4).unwrap(),
+        MemoryStateStore::new(),
+    )
+    .unwrap();
+    let mut wallet = hybrid_wallet(&signer.public_key());
+    let size = signer.max_next_signature_size(1).unwrap();
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(recipient(), Amount::from_sat(20_000))
+        .sighash(TapSighashType::AllPlusAnyoneCanPay.into())
+        .shrincs_signature_size(size);
+    let mut psbt = builder.finish().unwrap();
+
+    let signed = shrincs::sign_mux_schnorr(&mut psbt, &master(), &secp).unwrap();
+    assert_eq!(signed.len(), 1);
+    assert_eq!(signer.sign_psbt(&mut psbt, &secp).unwrap().len(), 1);
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+
+    // <shrincs sig> <schnorr sig> <script> <control block>: the BIP 340 signature carries the
+    // sighash type byte, so it is 65 bytes long.
+    let witness = psbt.inputs[0].final_script_witness.clone().unwrap();
+    assert_eq!(witness.len(), 4);
+    let schnorr = witness.nth(1).unwrap();
+    assert_eq!(schnorr.len(), 65);
+    assert_eq!(
+        *schnorr.last().unwrap(),
+        TapSighashType::AllPlusAnyoneCanPay as u8
+    );
+    shrincs::verify_finalized_psbt_input(&secp, &psbt, 0).unwrap();
 }
 
 #[test]
