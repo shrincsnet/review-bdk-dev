@@ -265,6 +265,9 @@ pub(crate) struct TxParams {
     pub(crate) bumping_fee: Option<PreviousFee>,
     pub(crate) current_height: Option<absolute::LockTime>,
     pub(crate) allow_dust: bool,
+    // NOTE: a single size is applied to every SHRINCS key in a leaf. In a multi_mr leaf whose
+    // co-signers sign in different states (compact stateful vs. full stateless) this can
+    // under- or over-estimate the witness weight. A per-key size lookup is the intended fix.
     pub(crate) shrincs_sig_size: Option<usize>,
     pub(crate) p2mr_ecc_spend: bool,
 }
