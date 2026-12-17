@@ -31,7 +31,11 @@ fn node_vectors() {
         );
         valid += expected as usize;
     }
-    assert!(valid > 0 && valid < vectors.len());
+    // Pin the number of accepted and rejected rows so that dropping rejection rows (odd Y,
+    // r >= p, wrong sizes) from the vector file is noticed.
+    let rejected = vectors.len() - valid;
+    assert_eq!(rejected, 30, "number of rows expected to fail");
+    assert_eq!(valid, 34, "number of rows expected to verify");
 }
 
 #[test]
