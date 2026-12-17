@@ -41,7 +41,9 @@ pub(crate) fn input_mux_leaves<C: Verification>(
     input
         .tap_scripts
         .iter()
-        .filter(|(_, (_, version))| version.to_consensus() == TAPROOT_LEAF_MUX)
+        .filter(|(control_block, (_, version))| {
+            version.to_consensus() == TAPROOT_LEAF_MUX && control_block.leaf_version == *version
+        })
         .filter(|(control_block, (script, _))| {
             control_block.verify_taproot_commitment(secp, output_key, script)
         })
