@@ -1272,7 +1272,10 @@ impl Wallet {
                 if let Some(previous_fee) = params.bumping_fee {
                     let required_feerate = FeeRate::from_sat_per_kwu(
                         previous_fee.rate.to_sat_per_kwu()
-                            + FeeRate::BROADCAST_MIN.to_sat_per_kwu(), // +1 sat/vb
+                            .checked_add(FeeRate::BROADCAST_MIN.to_sat_per_kwu()) // +1 sat/vb
+                            .ok_or(CreateTxError::FeeRateTooLow {
+                                required: FeeRate::MAX,
+                            })?,
                     );
                     if rate < required_feerate {
                         return Err(CreateTxError::FeeRateTooLow {
@@ -1310,7 +1313,12 @@ impl Wallet {
 
             tx.output.push(new_out);
 
-            outgoing += value;
+            outgoing = outgoing.checked_add(value).ok_or(CreateTxError::CoinSelection(
+                InsufficientFunds {
+                    needed: Amount::MAX,
+                    available: Amount::ZERO,
+                },
+            ))?;
         }
 
         fee_amount += fee_rate * tx.weight();
