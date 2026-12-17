@@ -225,7 +225,7 @@ mod file {
     ///
     /// Every update is written to a temporary file, flushed to the device, and atomically renamed
     /// over the previous state before [`reserve`](StateStore::reserve) returns; a lock file per key
-    /// excludes concurrent signers.
+    /// excludes concurrent signers, but only on a single coherent filesystem (see below).
     ///
     /// # This is not rollback-resistant storage
     ///
@@ -235,6 +235,16 @@ mod file {
     /// such as a secure element or a TPM counter. Use this store only where you control those
     /// risks: exclude the directory from backups and snapshots, never copy it, and when in doubt
     /// call [`mark_exhausted`](StateStore::mark_exhausted) or sign statelessly.
+    ///
+    /// # The lock only works on one coherent filesystem
+    ///
+    /// The per-key lock is an exclusive file creation. It excludes concurrent signers only if they
+    /// all share one coherent view of the directory, for example processes on the same host. Two
+    /// hosts which mount the same volume without a cluster filesystem, or an NFS mount with
+    /// incoherent caching, can both create the lock, read the same counter, and both return it,
+    /// which reuses a one-time key. Sharing the directory this way is not copying, so avoiding
+    /// copies is not enough: never share the directory between hosts by mounting or NFS. Signing
+    /// from more than one host needs real mutual exclusion provided outside this store.
     #[derive(Debug)]
     pub struct FileStateStore {
         dir: PathBuf,
@@ -261,6 +271,10 @@ mod file {
             self.dir.join(format!("{key}.{extension}"))
         }
 
+        /// Takes the per-key lock by exclusively creating its lock file.
+        ///
+        /// This only excludes other signers that see the same directory coherently; it gives no
+        /// protection across hosts sharing the directory by mounting or NFS.
         fn lock(&self, key: &PublicKey) -> Result<Lock, FileStateStoreError> {
             let path = self.path(key, "lock");
             match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -328,6 +342,7 @@ mod file {
             key: &PublicKey,
             structure: Structure,
         ) -> Result<Option<u64>, Self::Error> {
+            // The lock is only exclusive on a single coherent filesystem; see the type docs.
             let lock = self.lock(key)?;
             let Some(state) = self.read(key)? else {
                 return Ok(None);
