@@ -676,3 +676,32 @@ pub fn verify(message: &[u8], signature: &[u8], ctx: &[u8], pk: &PublicKey) -> b
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
+
+#[cfg(test)]
+mod stateful_roundtrip_tests {
+    use super::*;
+
+    #[test]
+    fn stateful_signature_verifies_and_rejects_tampering() {
+        let seed = [7u8; SEED_SIZE];
+        let (sk, pk) = keygen(&seed, Structure::unbalanced(2)).unwrap();
+        let msg = b"stateful roundtrip";
+        let sig = sign(msg, b"", &sk, Some(0), None).unwrap();
+
+        assert_eq!(sig.len(), signature_len_from_indicator(sig[0]));
+        assert!(matches!(
+            signature_kind(&sig),
+            Some(SignatureKind::Stateful { .. })
+        ));
+        assert!(verify(msg, &sig, b"", &pk));
+
+        // A different message must be rejected.
+        assert!(!verify(b"another message", &sig, b"", &pk));
+
+        // A flipped bit in the signature must be rejected.
+        let mut bad = sig.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        assert!(!verify(msg, &bad, b"", &pk));
+    }
+}
