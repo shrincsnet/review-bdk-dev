@@ -5,7 +5,8 @@ edition = "2021"
 rust-version = "1.85.0"
 license = "MIT OR Apache-2.0"
 description = "BIP 340 style Schnorr signatures over the NIST curve P-521, for bdk_wallet"
-repository = "https://github.com/bitcoindevkit/bdk_wallet"
+repository = "https://github.com/shrincsnet/bdk-dev"
+publish = false
 keywords = ["bitcoin", "schnorr", "signature", "p521", "secp521r1"]
 readme = "README.md"
 
