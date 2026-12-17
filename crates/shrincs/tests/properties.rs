@@ -224,3 +224,73 @@ fn mutated_signatures_are_rejected_without_panicking() {
         let _ = signature_kind(&garbage);
     }
 }
+
+/// A buffer of exactly the right length for a stateful signature at `leaf_depth`, with the given
+/// leaf index written in the header and everything else zero.
+fn header_only_signature(leaf_depth: u8, leaf_index: u64) -> Vec<u8> {
+    let indicator = FXMSS_HEIGHT - leaf_depth;
+    let mut sig = vec![0u8; signature_len_from_indicator(indicator)];
+    sig[0] = indicator;
+    let size = (leaf_depth as usize).div_ceil(8);
+    sig[17..17 + size].copy_from_slice(&leaf_index.to_be_bytes()[8 - size..]);
+    sig
+}
+
+#[test]
+fn signature_kind_rejects_leaf_index_out_of_range() {
+    // Depths that are not multiples of 8, so the encoded index has room for `2^depth`.
+    for depth in [1u8, 3, 5, 7, 9, 20, 63] {
+        let too_big = 1u64 << depth;
+        assert_eq!(
+            signature_kind(&header_only_signature(depth, too_big)),
+            None,
+            "depth {depth}, index {too_big}"
+        );
+        let largest = too_big - 1;
+        assert_eq!(
+            signature_kind(&header_only_signature(depth, largest)),
+            Some(SignatureKind::Stateful {
+                leaf_height: FXMSS_HEIGHT - depth,
+                leaf_index: largest
+            }),
+            "depth {depth}, index {largest}"
+        );
+    }
+}
+
+#[test]
+fn verify_rejects_leaf_index_out_of_range() {
+    for (depth, bad_index) in [(1u8, 2u8), (3, 8), (3, 255)] {
+        let (sk, pk) = keygen(&seed(90 + depth), Structure::balanced(depth).unwrap()).unwrap();
+        let sig = sign(b"msg", b"", &sk, Some(0), None).unwrap();
+        assert!(verify(b"msg", &sig, b"", &pk));
+        // The index is a single byte right after the 16-byte randomizer.
+        let mut bad = sig.clone();
+        bad[17] = bad_index;
+        assert_eq!(signature_kind(&bad), None);
+        assert!(!verify(b"msg", &bad, b"", &pk), "depth {depth}, index {bad_index}");
+    }
+}
+
+#[test]
+fn sign_with_limit_refuses_oversized_stateful_tree() {
+    let structure = Structure::balanced(5).unwrap();
+    let (sk, pk) = keygen(&seed(80), structure).unwrap();
+    // 32 leaves do not fit a limit of 31 on the stateful path.
+    assert_eq!(
+        sign_with_limit(b"m", b"", &sk, Some(0), None, 31),
+        Err(Error::TreeTooLarge)
+    );
+    let sig = sign_with_limit(b"m", b"", &sk, Some(0), None, 32).unwrap();
+    assert!(matches!(
+        signature_kind(&sig),
+        Some(SignatureKind::Stateful { .. })
+    ));
+    assert!(verify(b"m", &sig, b"", &pk));
+    // The stateless path never computes the tree, so the limit does not apply to it.
+    for counter in [None, Some(32)] {
+        let sig = sign_with_limit(b"m", b"", &sk, counter, None, 31).unwrap();
+        assert_eq!(signature_kind(&sig), Some(SignatureKind::Stateless));
+        assert!(verify(b"m", &sig, b"", &pk));
+    }
+}

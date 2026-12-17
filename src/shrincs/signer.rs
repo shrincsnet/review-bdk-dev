@@ -470,3 +470,35 @@ where
     }
     Ok(signed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sign_message_refuses_oversized_tree_without_spending_state() {
+        let seed = [7u8; bdk_shrincs::SEED_SIZE];
+        // An unbalanced tree of depth 31 has 32 leaves.
+        let structure = Structure::unbalanced(31);
+        let Ok(signer) = ShrincsSigner::generate(&seed, structure, MemoryStateStore::default())
+        else {
+            panic!("key generation failed");
+        };
+        let mut signer = signer.with_max_leaves(31);
+
+        let before = signer.next_signature_sizes(1).ok().unwrap();
+        assert_eq!(before, [structure.signature_size(Some(0))]);
+
+        assert!(matches!(
+            signer.sign_message(b"m"),
+            Err(SignError::Shrincs(bdk_shrincs::Error::TreeTooLarge))
+        ));
+        // No counter was consumed by the refused signature.
+        assert_eq!(signer.next_signature_sizes(1).ok().unwrap(), before);
+
+        // With a large enough limit the same signer signs, and does consume a counter.
+        let mut signer = signer.with_max_leaves(32);
+        assert!(signer.sign_message(b"m").is_ok());
+        assert_ne!(signer.next_signature_sizes(1).ok().unwrap(), before);
+    }
+}
