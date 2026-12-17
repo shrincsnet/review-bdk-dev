@@ -267,6 +267,12 @@ pub(crate) struct TxParams {
     pub(crate) allow_dust: bool,
     pub(crate) shrincs_sig_size: Option<usize>,
     pub(crate) p2mr_ecc_spend: bool,
+    /// Original `nSequence` of inputs being carried over (used for local inputs when bumping a
+    /// fee). Inputs that carry their own sequence, such as foreign ones, take precedence.
+    pub(crate) input_sequences: HashMap<OutPoint, Sequence>,
+    /// Transactions being replaced (the bumped transaction and its descendants). Their outputs
+    /// must not be spent by the replacement.
+    pub(crate) replaced_txids: HashSet<Txid>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -402,6 +408,14 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
             .list_unspent()
             .map(|output| (output.outpoint, output))
             .collect();
+
+        // Outputs of a transaction being replaced can never be spent by its replacement.
+        if let Some(op) = outpoints
+            .iter()
+            .find(|op| self.params.replaced_txids.contains(&op.txid))
+        {
+            return Err(AddUtxoError::UnknownUtxo(*op));
+        }
 
         // Ensure that only unique outpoints are added, but keep insertion order.
         let mut visited = <HashSet<OutPoint>>::new();
