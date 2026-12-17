@@ -370,6 +370,9 @@ pub enum MuxSchnorrSignError<E> {
     Sighash(SighashError),
     /// The key provider failed.
     GetKey(E),
+    /// A freshly made signature did not verify, so it was discarded. This points to a fault
+    /// while signing. Nothing was added to the PSBT for that key.
+    InvalidSignature,
 }
 
 impl<E: fmt::Debug> fmt::Display for MuxSchnorrSignError<E> {
@@ -377,6 +380,7 @@ impl<E: fmt::Debug> fmt::Display for MuxSchnorrSignError<E> {
         match self {
             Self::Sighash(e) => write!(f, "cannot compute the signature message: {e}"),
             Self::GetKey(e) => write!(f, "key provider error: {e:?}"),
+            Self::InvalidSignature => write!(f, "generated signature failed verification"),
         }
     }
 }
@@ -456,7 +460,17 @@ where
                     sighash_type,
                 )
                 .map_err(MuxSchnorrSignError::Sighash)?;
-                let signature = secp.sign_schnorr_no_aux_rand(&Message::from(sighash), &keypair);
+                let message = Message::from(sighash);
+                // Fresh auxiliary randomness keeps the nonce from repeating when the same
+                // message is signed twice (BIP 340 recommends this against fault attacks).
+                let signature = secp.sign_schnorr_with_rng(
+                    &message,
+                    &keypair,
+                    &mut bitcoin::secp256k1::rand::thread_rng(),
+                );
+                // Check the signature before it is stored, so a faulty run leaves nothing behind.
+                secp.verify_schnorr(&signature, &message, xonly)
+                    .map_err(|_| MuxSchnorrSignError::InvalidSignature)?;
                 psbt.inputs[input_index].tap_script_sigs.insert(
                     (*xonly, leaf_hash),
                     taproot::Signature {
@@ -469,4 +483,128 @@ where
         }
     }
     Ok(signed)
+}
+
+#[cfg(test)]
+mod mux_schnorr_tests {
+    use super::*;
+
+    use bitcoin::opcodes::all::OP_CHECKSIG;
+    use bitcoin::secp256k1::SecretKey;
+    use bitcoin::taproot::{LeafVersion, TaprootBuilder};
+    use bitcoin::{Amount, Network, PrivateKey, Transaction, TxIn, absolute, transaction};
+
+    struct SingleKey(PrivateKey);
+
+    impl GetKey for SingleKey {
+        type Error = core::convert::Infallible;
+
+        fn get_key<C: Signing>(
+            &self,
+            _key_request: KeyRequest,
+            _secp: &Secp256k1<C>,
+        ) -> Result<Option<PrivateKey>, Self::Error> {
+            Ok(Some(self.0))
+        }
+    }
+
+    struct Fixture {
+        psbt: Psbt,
+        keys: SingleKey,
+        xonly: XOnlyPublicKey,
+        leaf_hash: TapLeafHash,
+        prevout: TxOut,
+    }
+
+    fn fixture(secp: &Secp256k1<bitcoin::secp256k1::All>) -> Fixture {
+        let secret = SecretKey::from_slice(&[1u8; 32]).unwrap();
+        let keys = SingleKey(PrivateKey::new(secret, Network::Regtest));
+        let (xonly, _) = Keypair::from_secret_key(secp, &secret).x_only_public_key();
+
+        let mut key_bytes = [0u8; 33];
+        key_bytes[0] = 0x02;
+        key_bytes[1..].copy_from_slice(&xonly.serialize());
+        let script = bitcoin::script::Builder::new()
+            .push_slice(key_bytes)
+            .push_opcode(OP_CHECKSIG)
+            .into_script();
+        let version = LeafVersion::from_consensus(TAPROOT_LEAF_MUX).unwrap();
+        let spend_info = TaprootBuilder::new()
+            .add_leaf_with_ver(0, script.clone(), version)
+            .unwrap()
+            .finalize(secp, xonly)
+            .unwrap();
+        let control_block = spend_info
+            .control_block(&(script.clone(), version))
+            .unwrap();
+        let prevout = TxOut {
+            value: Amount::from_sat(10_000),
+            script_pubkey: ScriptBuf::new_p2tr_tweaked(spend_info.output_key()),
+        };
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![TxOut {
+                value: Amount::from_sat(9_000),
+                script_pubkey: ScriptBuf::new(),
+            }],
+        };
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        psbt.inputs[0].witness_utxo = Some(prevout.clone());
+        psbt.inputs[0]
+            .tap_scripts
+            .insert(control_block, (script.clone(), version));
+        Fixture {
+            psbt,
+            keys,
+            xonly,
+            leaf_hash: TapLeafHash::from_script(&script, version),
+            prevout,
+        }
+    }
+
+    fn assert_verifies(
+        secp: &Secp256k1<bitcoin::secp256k1::All>,
+        f: &Fixture,
+        signed: &Psbt,
+    ) -> bitcoin::secp256k1::schnorr::Signature {
+        let sighash = mux_sighash(
+            &signed.unsigned_tx,
+            0,
+            &Prevouts::All(core::slice::from_ref(&f.prevout)),
+            f.leaf_hash,
+            MUX_FLAG_BIP340,
+            TapSighashType::Default,
+        )
+        .unwrap();
+        let stored = signed.inputs[0]
+            .tap_script_sigs
+            .get(&(f.xonly, f.leaf_hash))
+            .expect("signature stored");
+        secp.verify_schnorr(&stored.signature, &Message::from(sighash), &f.xonly)
+            .expect("stored signature verifies");
+        stored.signature
+    }
+
+    #[test]
+    fn stored_signature_verifies() {
+        let secp = Secp256k1::new();
+        let mut f = fixture(&secp);
+        let signed = sign_mux_schnorr(&mut f.psbt, &f.keys, &secp).unwrap();
+        assert_eq!(signed, vec![(0, f.xonly)]);
+        assert_verifies(&secp, &f, &f.psbt);
+    }
+
+    #[test]
+    fn repeated_signing_uses_fresh_nonces() {
+        let secp = Secp256k1::new();
+        let mut f = fixture(&secp);
+        let mut copy = f.psbt.clone();
+        sign_mux_schnorr(&mut f.psbt, &f.keys, &secp).unwrap();
+        sign_mux_schnorr(&mut copy, &f.keys, &secp).unwrap();
+        let first = assert_verifies(&secp, &f, &f.psbt);
+        let second = assert_verifies(&secp, &f, &copy);
+        assert_ne!(first, second);
+    }
 }
