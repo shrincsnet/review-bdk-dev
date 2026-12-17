@@ -277,11 +277,60 @@ impl<S: StateStore> ShrincsSigner<S> {
         psbt: &mut Psbt,
         secp: &Secp256k1<C>,
     ) -> Result<Vec<ShrincsSigned>, SignError<S::Error>> {
+        // Validate every input before any counter is reserved, so that a PSBT with an input
+        // which cannot be signed does not consume state for the inputs before it.
+        for input_index in 0..psbt.inputs.len() {
+            self.preflight_psbt_input(psbt, input_index, secp)?;
+        }
         let mut signed = Vec::new();
         for input_index in 0..psbt.inputs.len() {
             signed.extend(self.sign_psbt_input(psbt, input_index, secp)?);
         }
         Ok(signed)
+    }
+
+    /// Runs the checks of [`Self::sign_psbt_input`] which can fail before any state is used,
+    /// computing the signature message of every leaf which would be signed. Never touches the
+    /// state store and never uses the secret key.
+    fn preflight_psbt_input<C: Verification>(
+        &self,
+        psbt: &Psbt,
+        input_index: usize,
+        secp: &Secp256k1<C>,
+    ) -> Result<(), SighashError> {
+        if input_index >= psbt.inputs.len() || input_index >= psbt.unsigned_tx.input.len() {
+            return Err(SighashError::InputIndexOutOfRange(input_index));
+        }
+        let input = &psbt.inputs[input_index];
+        if input.final_script_witness.is_some() || input.final_script_sig.is_some() {
+            return Ok(());
+        }
+        if !input
+            .tap_scripts
+            .values()
+            .any(|(_, v)| v.to_consensus() == TAPROOT_LEAF_MUX)
+        {
+            return Ok(());
+        }
+        let our_key = ShrincsPk::from_bytes(self.public_key.to_bytes());
+        let prevouts = psbt_prevouts(psbt)?;
+        let sighash_type = psbt_sighash_type(psbt, input_index)?;
+        for InputMuxLeaf { leaf, leaf_hash } in
+            input_mux_leaves(secp, psbt, input_index, &prevouts[input_index])
+        {
+            if !leaf.iter_shrincs().any(|pk| *pk == our_key) {
+                continue;
+            }
+            mux_sighash(
+                &psbt.unsigned_tx,
+                input_index,
+                &Prevouts::All(&prevouts),
+                leaf_hash,
+                MUX_FLAG_SHRINCS,
+                sighash_type,
+            )?;
+        }
+        Ok(())
     }
 
     /// Signs one input of `psbt`, if it has a leaf of version `0xc2` containing this signer's key.

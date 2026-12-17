@@ -528,6 +528,60 @@ fn signer_ignores_leaves_it_cannot_use() {
 }
 
 #[test]
+fn unsignable_later_input_does_not_consume_state() {
+    use bdk_wallet::bitcoin::psbt::PsbtSighashType;
+    use bdk_wallet::shrincs::{SighashError, SignError};
+
+    let secp = Secp256k1::new();
+    let mut signer =
+        ShrincsSigner::generate(&seed(12), Structure::unbalanced(8), MemoryStateStore::new())
+            .unwrap();
+    let pk = signer.public_key();
+    let mut wallet = fallback_wallet(&pk);
+    receive_output_in_latest_block(&mut wallet, Amount::from_sat(30_000));
+
+    let mut builder = wallet.build_tx();
+    builder
+        .drain_wallet()
+        .drain_to(recipient())
+        .fee_rate(FeeRate::from_sat_per_vb(1).unwrap());
+    let mut psbt = builder.finish().unwrap();
+    assert_eq!(psbt.inputs.len(), 2);
+
+    // SIGHASH_SINGLE on the second input, which has no matching output.
+    psbt.inputs[1].sighash_type = Some(TapSighashType::Single.into());
+    let err = signer.sign_psbt(&mut psbt, &secp).unwrap_err();
+    assert!(matches!(err, SignError::Sighash(SighashError::Unsignable)));
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(0))
+    );
+    assert!(psbt.inputs[0].proprietary.is_empty());
+
+    // A sighash type which is not a taproot sighash type.
+    psbt.inputs[1].sighash_type = Some(PsbtSighashType::from_u32(0x55));
+    let err = signer.sign_psbt(&mut psbt, &secp).unwrap_err();
+    assert!(matches!(
+        err,
+        SignError::Sighash(SighashError::InvalidSighashType)
+    ));
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(0))
+    );
+    assert!(psbt.inputs[0].proprietary.is_empty());
+
+    // Once the PSBT is signable, both inputs are signed and consume one counter each.
+    psbt.inputs[1].sighash_type = None;
+    let signed = signer.sign_psbt(&mut psbt, &secp).unwrap();
+    assert_eq!(signed.len(), 2);
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(2))
+    );
+}
+
+#[test]
 fn seed_derivation_is_deterministic_and_path_dependent() {
     let secp = Secp256k1::new();
     let path = DerivationPath::from_str("m/360'/1'/0'").unwrap();
