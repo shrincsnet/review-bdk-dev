@@ -528,6 +528,67 @@ fn signer_ignores_leaves_it_cannot_use() {
 }
 
 #[test]
+fn signers_skip_foreign_leaves_before_checking_sighash_type() {
+    use bdk_wallet::bitcoin::psbt::PsbtSighashType;
+
+    let secp = Secp256k1::new();
+    let fee_rate = FeeRate::from_sat_per_vb(1).unwrap();
+    let mut signer =
+        ShrincsSigner::generate(&seed(12), Structure::unbalanced(8), MemoryStateStore::new())
+            .unwrap();
+    let pk = signer.public_key();
+    let (_, other_pk) = shrincs::scheme::keygen(&seed(13), Structure::unbalanced(8)).unwrap();
+    let bad_sighash = Some(PsbtSighashType::from_u32(4));
+
+    // A leaf for another SHRINCS key: no signatures and no error, despite the invalid sighash type.
+    let mut other_wallet = fallback_wallet(&other_pk);
+    let mut other = build(&mut other_wallet, None, fee_rate);
+    other.inputs[0].sighash_type = bad_sighash;
+    assert!(signer.sign_psbt(&mut other, &secp).unwrap().is_empty());
+
+    // A leaf with our key which the spent output does not commit to.
+    let mut ours_wallet = fallback_wallet(&pk);
+    let mut forged = build(&mut ours_wallet, None, fee_rate);
+    forged.inputs[0].witness_utxo = other.inputs[0].witness_utxo.clone();
+    forged.inputs[0].non_witness_utxo = None;
+    forged.inputs[0].sighash_type = bad_sighash;
+    assert!(signer.sign_psbt(&mut forged, &secp).unwrap().is_empty());
+
+    // A matching leaf still reports the invalid sighash type, without consuming state.
+    let mut matching = build(&mut ours_wallet, None, fee_rate);
+    matching.inputs[0].sighash_type = bad_sighash;
+    assert!(signer.sign_psbt(&mut matching, &secp).is_err());
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(0))
+    );
+
+    // sign_mux_schnorr: a leaf with only a SHRINCS key has nothing for it to sign.
+    assert!(
+        shrincs::sign_mux_schnorr(&mut other, &master(), &secp)
+            .unwrap()
+            .is_empty()
+    );
+
+    // A hybrid leaf which the spent output does not commit to.
+    let mut hybrid = hybrid_wallet(&pk);
+    let mut uncommitted = build(&mut hybrid, None, fee_rate);
+    uncommitted.inputs[0].witness_utxo = other.inputs[0].witness_utxo.clone();
+    uncommitted.inputs[0].non_witness_utxo = None;
+    uncommitted.inputs[0].sighash_type = bad_sighash;
+    assert!(
+        shrincs::sign_mux_schnorr(&mut uncommitted, &master(), &secp)
+            .unwrap()
+            .is_empty()
+    );
+
+    // A matching hybrid leaf still reports the invalid sighash type.
+    let mut matching = build(&mut hybrid, None, fee_rate);
+    matching.inputs[0].sighash_type = bad_sighash;
+    assert!(shrincs::sign_mux_schnorr(&mut matching, &master(), &secp).is_err());
+}
+
+#[test]
 fn seed_derivation_is_deterministic_and_path_dependent() {
     let secp = Secp256k1::new();
     let path = DerivationPath::from_str("m/360'/1'/0'").unwrap();

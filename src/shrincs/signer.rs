@@ -13,7 +13,9 @@ use bitcoin::{Psbt, ScriptBuf, TapSighashType, TxOut, XOnlyPublicKey, taproot};
 use miniscript::descriptor::mux::{MUX_FLAG_BIP340, MUX_FLAG_SHRINCS, TAPROOT_LEAF_MUX};
 use miniscript::descriptor::{MuxKey, MuxLeaf, ShrincsPk};
 
-use super::sighash::{SighashError, mux_sighash, psbt_prevouts, psbt_sighash_type};
+use super::sighash::{
+    SighashError, mux_sighash, psbt_input_prevout, psbt_prevouts, psbt_sighash_type,
+};
 use super::state::{KeyState, MemoryStateStore, StateStore};
 use super::{TAPSCRIPT_CONTEXT, split_sighash_type};
 
@@ -309,12 +311,18 @@ impl<S: StateStore> ShrincsSigner<S> {
             return Ok(Vec::new());
         }
 
-        let prevouts = psbt_prevouts(psbt)?;
-        let sighash_type = psbt_sighash_type(psbt, input_index)?;
-        let leaves: Vec<_> = input_mux_leaves(secp, psbt, input_index, &prevouts[input_index])
+        // The input's own previous output is enough to check which leaves are committed to.
+        let own_prevout = psbt_input_prevout(psbt, input_index)?;
+        let leaves: Vec<_> = input_mux_leaves(secp, psbt, input_index, &own_prevout)
             .into_iter()
             .filter(|l| l.leaf.iter_shrincs().any(|pk| *pk == our_key))
             .collect();
+        if leaves.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let prevouts = psbt_prevouts(psbt)?;
+        let sighash_type = psbt_sighash_type(psbt, input_index)?;
 
         let mut signed = Vec::new();
         for InputMuxLeaf { leaf_hash, .. } in leaves {
@@ -415,6 +423,16 @@ where
         {
             continue;
         }
+        // The input's own previous output is enough to check which leaves are committed to.
+        let own_prevout =
+            psbt_input_prevout(psbt, input_index).map_err(MuxSchnorrSignError::Sighash)?;
+        let leaves: Vec<InputMuxLeaf> = input_mux_leaves(secp, psbt, input_index, &own_prevout)
+            .into_iter()
+            .filter(|l| l.leaf.keys().iter().any(|k| matches!(k, MuxKey::Schnorr(_))))
+            .collect();
+        if leaves.is_empty() {
+            continue;
+        }
         if prevouts.is_none() {
             prevouts = Some(psbt_prevouts(psbt).map_err(MuxSchnorrSignError::Sighash)?);
         }
@@ -422,9 +440,7 @@ where
         let sighash_type =
             psbt_sighash_type(psbt, input_index).map_err(MuxSchnorrSignError::Sighash)?;
 
-        for InputMuxLeaf { leaf, leaf_hash } in
-            input_mux_leaves(secp, psbt, input_index, &prevouts[input_index])
-        {
+        for InputMuxLeaf { leaf, leaf_hash } in leaves {
             for key in leaf.keys() {
                 let MuxKey::Schnorr(xonly) = key else {
                     continue;
