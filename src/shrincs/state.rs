@@ -223,9 +223,14 @@ mod file {
 
     /// A [`StateStore`] which keeps one small file per key in a directory.
     ///
-    /// Every update is written to a temporary file, flushed to the device, and atomically renamed
-    /// over the previous state before [`reserve`](StateStore::reserve) returns; a lock file per key
-    /// excludes concurrent signers.
+    /// Every update is written to a temporary file, flushed to the device, atomically renamed
+    /// over the previous state, and the saved file is flushed again (and, on Unix, its directory)
+    /// before [`reserve`](StateStore::reserve) returns; a lock file per key excludes concurrent
+    /// signers.
+    ///
+    /// The second flush matters on FAT32, where flushing only the directory leaves the old
+    /// counter in the directory entry after a power cut. Do not use FAT32 volumes for state of
+    /// a key that has signed unless the file flush above succeeds on them.
     ///
     /// # This is not rollback-resistant storage
     ///
@@ -302,7 +307,13 @@ mod file {
             file.sync_all()?;
             drop(file);
             fs::rename(&tmp, &path)?;
-            // Make the rename itself durable.
+            // Flush the saved file itself, not only the temporary one. On FAT32 the directory slot
+            // of the renamed file is only updated with the new cluster and size by this flush. The
+            // file is opened for writing because Windows requires it to flush a file.
+            OpenOptions::new().write(true).open(&path)?.sync_all()?;
+            // Make the rename itself durable. A directory can only be opened on Unix; Windows
+            // cannot open one with `File::open`, so there the file flush above is what we have.
+            #[cfg(unix)]
             File::open(&self.dir)?.sync_all()?;
             Ok(())
         }
@@ -411,6 +422,26 @@ mod test {
         assert_eq!(
             KeyState::Next(u64::MAX).usable_counter(full),
             Some(u64::MAX)
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn file_store_leaves_no_lock_or_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+        let structure = Structure::balanced(4).unwrap();
+        store.register(&key(5)).unwrap();
+        assert_eq!(store.reserve(&key(5), structure).unwrap(), Some(0));
+        assert_eq!(store.state(&key(5)).unwrap(), Some(KeyState::Next(1)));
+        let names: std::vec::Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, [format!("{}.state", key(5))]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(format!("{}.state", key(5)))).unwrap(),
+            "next=1\n"
         );
     }
 
