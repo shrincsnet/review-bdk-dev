@@ -8,6 +8,8 @@ use bitcoin::sighash::{Prevouts, SighashCache};
 use bitcoin::taproot::TapLeafHash;
 use bitcoin::{Psbt, TapSighash, TapSighashType, Transaction, TxOut};
 
+use crate::psbt::PsbtUtils;
+
 /// The error returned when the signature message of an input cannot be computed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SighashError {
@@ -84,23 +86,8 @@ pub fn mux_sighash<T: core::borrow::Borrow<TxOut>>(
 
 /// The previous outputs of all inputs of a PSBT, which taproot signatures commit to.
 pub(crate) fn psbt_prevouts(psbt: &Psbt) -> Result<Vec<TxOut>, SighashError> {
-    psbt.unsigned_tx
-        .input
-        .iter()
-        .enumerate()
-        .map(|(i, txin)| {
-            let input = psbt.inputs.get(i).ok_or(SighashError::MissingPrevout(i))?;
-            if let Some(txout) = &input.witness_utxo {
-                return Ok(txout.clone());
-            }
-            input
-                .non_witness_utxo
-                .as_ref()
-                .filter(|tx| tx.compute_txid() == txin.previous_output.txid)
-                .and_then(|tx| tx.output.get(txin.previous_output.vout as usize))
-                .cloned()
-                .ok_or(SighashError::MissingPrevout(i))
-        })
+    (0..psbt.unsigned_tx.input.len())
+        .map(|i| psbt.get_utxo_for(i).ok_or(SighashError::MissingPrevout(i)))
         .collect()
 }
 
@@ -187,5 +174,97 @@ mod test {
             mux_sighash(&tx, 1, &prevouts, lh, 0x01, TapSighashType::Single),
             Err(SighashError::Unsignable)
         );
+    }
+
+    fn prev_tx(value: u64) -> Transaction {
+        Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![TxOut {
+                value: Amount::from_sat(value),
+                script_pubkey: ScriptBuf::from(vec![0x51]),
+            }],
+        }
+    }
+
+    fn spend(prev: &Transaction, vout: u32) -> Psbt {
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint {
+                    txid: prev.compute_txid(),
+                    vout,
+                },
+                ..Default::default()
+            }],
+            output: vec![],
+        };
+        Psbt::from_unsigned_tx(tx).unwrap()
+    }
+
+    #[test]
+    fn prevouts_accept_consistent_utxos() {
+        let prev = prev_tx(10_000);
+        let txout = prev.output[0].clone();
+
+        let mut psbt = spend(&prev, 0);
+        psbt.inputs[0].witness_utxo = Some(txout.clone());
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        assert_eq!(psbt_prevouts(&psbt), Ok(vec![txout.clone()]));
+
+        let mut psbt = spend(&prev, 0);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        assert_eq!(psbt_prevouts(&psbt), Ok(vec![txout.clone()]));
+
+        let mut psbt = spend(&prev, 0);
+        psbt.inputs[0].witness_utxo = Some(txout.clone());
+        assert_eq!(psbt_prevouts(&psbt), Ok(vec![txout]));
+    }
+
+    #[test]
+    fn prevouts_reject_witness_utxo_value_mismatch() {
+        let prev = prev_tx(10_000);
+        let mut psbt = spend(&prev, 0);
+        let mut lying = prev.output[0].clone();
+        lying.value = Amount::from_sat(999_999);
+        psbt.inputs[0].witness_utxo = Some(lying);
+        psbt.inputs[0].non_witness_utxo = Some(prev);
+        assert_eq!(psbt_prevouts(&psbt), Err(SighashError::MissingPrevout(0)));
+    }
+
+    #[test]
+    fn prevouts_reject_witness_utxo_script_mismatch() {
+        let prev = prev_tx(10_000);
+        let mut psbt = spend(&prev, 0);
+        let mut lying = prev.output[0].clone();
+        lying.script_pubkey = ScriptBuf::from(vec![0x52]);
+        psbt.inputs[0].witness_utxo = Some(lying);
+        psbt.inputs[0].non_witness_utxo = Some(prev);
+        assert_eq!(psbt_prevouts(&psbt), Err(SighashError::MissingPrevout(0)));
+    }
+
+    #[test]
+    fn prevouts_reject_wrong_non_witness_txid() {
+        let prev = prev_tx(10_000);
+        let other = prev_tx(20_000);
+        let mut psbt = spend(&prev, 0);
+        psbt.inputs[0].witness_utxo = Some(prev.output[0].clone());
+        psbt.inputs[0].non_witness_utxo = Some(other.clone());
+        assert_eq!(psbt_prevouts(&psbt), Err(SighashError::MissingPrevout(0)));
+
+        // Also rejected without a witness_utxo.
+        psbt.inputs[0].witness_utxo = None;
+        assert_eq!(psbt_prevouts(&psbt), Err(SighashError::MissingPrevout(0)));
+    }
+
+    #[test]
+    fn prevouts_reject_out_of_range_vout() {
+        let prev = prev_tx(10_000);
+        let mut psbt = spend(&prev, 5);
+        psbt.inputs[0].witness_utxo = Some(prev.output[0].clone());
+        psbt.inputs[0].non_witness_utxo = Some(prev);
+        assert_eq!(psbt_prevouts(&psbt), Err(SighashError::MissingPrevout(0)));
     }
 }
