@@ -181,11 +181,22 @@ fn mutated_signatures_are_rejected_without_panicking() {
     let mut rng = XorShift(0x9E3779B97F4A7C15);
     for (sig, pk) in &sigs {
         assert!(verify(b"message", sig, b"c", pk));
-        // Every single-bit flip in the header region and a sample elsewhere must be rejected.
-        let positions: Vec<usize> = (0..40)
-            .chain((0..300).map(|_| rng.next() as usize % sig.len()))
-            .collect();
-        for pos in positions {
+        // Every single-bit flip of each of the first 40 bytes (which contain the whole header:
+        // indicator, randomizer and leaf index), each in a fresh copy of the signature.
+        for pos in 0..40 {
+            for bit in 0..8 {
+                let mut bad = sig.clone();
+                bad[pos] ^= 1 << bit;
+                assert!(
+                    !verify(b"message", &bad, b"c", pk),
+                    "flip of bit {bit} at {pos} accepted"
+                );
+                let _ = signature_kind(&bad);
+            }
+        }
+        // A sample of 300 pseudo-random positions, each with a pseudo-random bit.
+        for _ in 0..300 {
+            let pos = rng.next() as usize % sig.len();
             let mut bad = sig.clone();
             bad[pos] ^= 1 << (rng.next() % 8);
             assert!(
@@ -193,6 +204,20 @@ fn mutated_signatures_are_rejected_without_panicking() {
                 "flip at {pos} accepted"
             );
             let _ = signature_kind(&bad);
+        }
+        // For a stateless signature, one pseudo-random bit flip in each of the 140 16-byte
+        // slots (preimages and siblings) of the ten FORS trees, starting after the indicator
+        // and the 16-byte randomizer.
+        if sig.len() == STATELESS_SIGNATURE_SIZE {
+            for slot in 0..140 {
+                let pos = 17 + slot * 16 + rng.next() as usize % 16;
+                let mut bad = sig.clone();
+                bad[pos] ^= 1 << (rng.next() % 8);
+                assert!(
+                    !verify(b"message", &bad, b"c", pk),
+                    "flip in FORS slot {slot} at {pos} accepted"
+                );
+            }
         }
         // Truncations, extensions and re-labelled indicators.
         for len in [0, 1, 2, 17, 18, 100, sig.len() - 1] {
