@@ -409,6 +409,38 @@ pub fn sign_pqc<S: StateStore>(
     let secp = secp256k1.map(|_| Secp256k1::signing_only());
     let secp256k1 = secp.as_ref().zip(secp256k1);
     let verify_secp = Secp256k1::verification_only();
+    // Validate every input before any counter is reserved, so that an input which cannot be
+    // signed does not cost the signer a counter spent on an earlier input.
+    for input_index in 0..psbt.inputs.len().min(psbt.unsigned_tx.input.len()) {
+        if is_finalized(psbt, input_index) || !has_leaves(psbt, input_index) {
+            continue;
+        }
+        let prevouts = psbt_prevouts(psbt)?;
+        let sighash_type = pqc_sighash_type(psbt_sighash_type(psbt, input_index)?);
+        for InputLeaf { leaf, leaf_hash } in input_leaves(psbt, input_index, &prevouts[input_index])
+        {
+            for key in leaf.keys() {
+                if key.leaf_version() != MrLeafVersion::Pqc
+                    || !key_is_ours(
+                        key,
+                        Some(&shrincs_pk),
+                        p521_pk.as_ref(),
+                        secp256k1_pk.as_ref(),
+                    )
+                {
+                    continue;
+                }
+                p2mr_sighash(
+                    &psbt.unsigned_tx,
+                    input_index,
+                    &Prevouts::All(&prevouts),
+                    leaf_hash,
+                    key,
+                    sighash_type,
+                )?;
+            }
+        }
+    }
     let mut signed = Vec::new();
     for input_index in 0..psbt.inputs.len().min(psbt.unsigned_tx.input.len()) {
         if is_finalized(psbt, input_index) || !has_leaves(psbt, input_index) {
