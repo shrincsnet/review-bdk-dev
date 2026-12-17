@@ -43,6 +43,9 @@ use bdk_wallet::shrincs::{self, FileStateStore, ShrincsSigner, Structure};
 use bdk_wallet::{KeychainKind, Wallet};
 use clap::{Parser, Subcommand, ValueEnum};
 
+#[path = "p2mr_signet_util/atomic_write.rs"]
+mod atomic_write;
+
 /// The number of compact (stateful) signatures of the key is one more than this depth.
 const TREE_DEPTH: u8 = 16;
 
@@ -331,7 +334,10 @@ fn main() -> anyhow::Result<()> {
                 fee,
                 fee.to_sat() as f64 / tx.vsize() as f64
             );
-            fs::write(args.dir.join("last-spend.hex"), serialize_hex(&tx))?;
+            // The SHRINCS counters are already spent, so this file is the only copy of the
+            // signed transaction: write it atomically and never through a symlink.
+            atomic_write::write_atomic(&args.dir, "last-spend.hex", &serialize_hex(&tx))
+                .context("could not save the signed transaction to last-spend.hex")?;
             let txid = client.transaction_broadcast(&tx)?;
             println!("broadcast {txid}");
         }
