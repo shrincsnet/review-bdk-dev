@@ -221,11 +221,27 @@ fn input_leaves(psbt: &Psbt, input_index: usize, prevout: &TxOut) -> Vec<InputLe
         .collect()
 }
 
-fn has_leaves(psbt: &Psbt, input_index: usize) -> bool {
-    psbt.inputs[input_index]
-        .proprietary
-        .keys()
-        .any(|key| key.prefix == PSBT_P2MR_PREFIX && key.subtype == PSBT_P2MR_LEAF_SCRIPT_SUBTYPE)
+// The output spent by this input, from its own PSBT data only.
+fn input_prevout(psbt: &Psbt, input_index: usize) -> Option<&TxOut> {
+    let input = psbt.inputs.get(input_index)?;
+    if let Some(utxo) = &input.witness_utxo {
+        return Some(utxo);
+    }
+    let vout = psbt.unsigned_tx.input.get(input_index)?.previous_output.vout as usize;
+    input.non_witness_utxo.as_ref()?.output.get(vout)
+}
+
+// Whether the input spends a P2MR output which commits to at least one leaf with a key for which
+// `wanted` returns true. This is checked before any prevout of the transaction is loaded or any
+// sighash type is read, so that markers on inputs which are not ours cannot cause an error.
+fn has_leaves(psbt: &Psbt, input_index: usize, wanted: impl Fn(&MrKey) -> bool) -> bool {
+    let Some(prevout) = input_prevout(psbt, input_index) else {
+        return false;
+    };
+    is_p2mr(&prevout.script_pubkey)
+        && input_leaves(psbt, input_index, prevout)
+            .iter()
+            .any(|leaf| leaf.leaf.keys().iter().any(|key| wanted(key)))
 }
 
 fn is_finalized(psbt: &Psbt, input_index: usize) -> bool {
@@ -311,6 +327,12 @@ fn sign_ecc_parts(
 ///
 /// This does not sign for keys of the PQC leaf version, which need the SHRINCS key too: see
 /// [`sign_pqc`].
+///
+/// An empty `Ok` means that nothing was signed. It does not say why: no input has a leaf with a
+/// key of these secret keys, or the leaves which the spent output commits to cannot be used (they
+/// are not of a supported template). Inputs which are finalized, or whose spent output is not a
+/// P2MR output committing to a leaf of these keys, are skipped. Check that the result is not empty
+/// before treating the PSBT as signed.
 pub fn sign_p521(
     psbt: &mut Psbt,
     secret_key: &p521::SecretKey,
@@ -323,7 +345,12 @@ pub fn sign_p521(
     let secp256k1 = secp.as_ref().zip(secp256k1);
     let mut signed = Vec::new();
     for input_index in 0..psbt.inputs.len().min(psbt.unsigned_tx.input.len()) {
-        if is_finalized(psbt, input_index) || !has_leaves(psbt, input_index) {
+        if is_finalized(psbt, input_index)
+            || !has_leaves(psbt, input_index, |key| {
+                key.leaf_version() == MrLeafVersion::Ecc
+                    && key_is_ours(key, None, Some(&p521_pk), secp256k1_pk.as_ref())
+            })
+        {
             continue;
         }
         let prevouts = psbt_prevouts(psbt)?;
@@ -397,6 +424,13 @@ fn pqc_sighash_type(sighash_type: TapSighashType) -> TapSighashType {
 ///
 /// As [`ShrincsSigner::sign_psbt`], this consumes one unit of the signer's state per signature,
 /// and skips a key which already has a valid signature for the transaction as it is.
+///
+/// An empty `Ok` means that nothing was signed. It does not say why: no input has a leaf with a
+/// key of these secret keys, a valid signature was already there, or the leaves which the spent
+/// output commits to cannot be used (they are not of a supported template). Inputs which are
+/// finalized, or whose spent output is not a P2MR output committing to a leaf of these keys, are
+/// skipped, and no state is spent for them. Check that the result is not empty before treating the
+/// PSBT as signed.
 pub fn sign_pqc<S: StateStore>(
     psbt: &mut Psbt,
     signer: &mut ShrincsSigner<S>,
@@ -411,7 +445,17 @@ pub fn sign_pqc<S: StateStore>(
     let verify_secp = Secp256k1::verification_only();
     let mut signed = Vec::new();
     for input_index in 0..psbt.inputs.len().min(psbt.unsigned_tx.input.len()) {
-        if is_finalized(psbt, input_index) || !has_leaves(psbt, input_index) {
+        if is_finalized(psbt, input_index)
+            || !has_leaves(psbt, input_index, |key| {
+                key.leaf_version() == MrLeafVersion::Pqc
+                    && key_is_ours(
+                        key,
+                        Some(&shrincs_pk),
+                        p521_pk.as_ref(),
+                        secp256k1_pk.as_ref(),
+                    )
+            })
+        {
             continue;
         }
         let prevouts = psbt_prevouts(psbt)?;
