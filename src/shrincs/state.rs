@@ -392,7 +392,64 @@ mod test {
         let balanced = Structure::balanced(3).unwrap();
         assert_eq!(store.reserve(&key(3), balanced).unwrap(), Some(0));
         store.mark_exhausted(&key(3)).unwrap();
+        assert_eq!(store.state(&key(3)).unwrap(), Some(KeyState::Exhausted));
         assert_eq!(store.reserve(&key(3), balanced).unwrap(), None);
+        // Exhaustion is remembered, never reset.
+        assert!(store.register(&key(3)).is_err());
+
+        // Explicit exhaustion before the first reservation.
+        store.register(&key(4)).unwrap();
+        store.mark_exhausted(&key(4)).unwrap();
+        assert_eq!(store.state(&key(4)).unwrap(), Some(KeyState::Exhausted));
+        assert_eq!(store.reserve(&key(4), balanced).unwrap(), None);
+        assert!(store.register(&key(4)).is_err());
+
+        // Balanced depth 2: counters 0..=3. Check the stored state before asking for more.
+        let small = Structure::balanced(2).unwrap();
+        store.register(&key(5)).unwrap();
+        for expected in 0..3 {
+            assert_eq!(store.reserve(&key(5), small).unwrap(), Some(expected));
+        }
+        assert_eq!(store.state(&key(5)).unwrap(), Some(KeyState::Next(3)));
+        assert_eq!(store.reserve(&key(5), small).unwrap(), Some(3));
+        assert_eq!(store.state(&key(5)).unwrap(), Some(KeyState::Exhausted));
+
+        // Balanced depth 9 holds 512 counters, enough to pass 255 -> 256.
+        let nine = Structure::balanced(9).unwrap();
+        store.register(&key(6)).unwrap();
+        for counter in 0..=255u64 {
+            assert_eq!(store.reserve(&key(6), nine).unwrap(), Some(counter));
+            assert_eq!(
+                store.state(&key(6)).unwrap(),
+                Some(KeyState::Next(counter + 1))
+            );
+        }
+
+        // Two live keys in one store, in both registration orders.
+        exercise_two_keys(store, 20, 21);
+        exercise_two_keys(store, 23, 22);
+    }
+
+    /// Registers `a` then `b`, and checks that each key keeps its own counter.
+    fn exercise_two_keys<S: StateStore>(store: &mut S, a: u8, b: u8) {
+        let structure = Structure::balanced(3).unwrap();
+        store.register(&key(a)).unwrap();
+        store.register(&key(b)).unwrap();
+        assert_eq!(store.reserve(&key(a), structure).unwrap(), Some(0));
+        assert_eq!(store.state(&key(a)).unwrap(), Some(KeyState::Next(1)));
+        assert_eq!(store.state(&key(b)).unwrap(), Some(KeyState::Next(0)));
+
+        assert_eq!(store.reserve(&key(b), structure).unwrap(), Some(0));
+        assert_eq!(store.reserve(&key(a), structure).unwrap(), Some(1));
+        assert_eq!(store.state(&key(a)).unwrap(), Some(KeyState::Next(2)));
+        assert_eq!(store.state(&key(b)).unwrap(), Some(KeyState::Next(1)));
+
+        store.mark_exhausted(&key(a)).unwrap();
+        assert_eq!(store.state(&key(a)).unwrap(), Some(KeyState::Exhausted));
+        assert_eq!(store.state(&key(b)).unwrap(), Some(KeyState::Next(1)));
+        assert_eq!(store.reserve(&key(b), structure).unwrap(), Some(1));
+        assert_eq!(store.reserve(&key(a), structure).unwrap(), None);
+        assert_eq!(store.state(&key(b)).unwrap(), Some(KeyState::Next(2)));
     }
 
     #[test]
@@ -419,6 +476,46 @@ mod test {
     fn file_store() {
         let dir = tempfile::tempdir().unwrap();
         exercise(&mut FileStateStore::open(dir.path()).unwrap());
+
+        // What the shared checks left behind survives reopening the directory.
+        {
+            let mut store = FileStateStore::open(dir.path()).unwrap();
+            for tag in [3, 4, 5, 20, 23] {
+                assert_eq!(store.state(&key(tag)).unwrap(), Some(KeyState::Exhausted));
+                assert!(store.register(&key(tag)).is_err());
+            }
+            assert_eq!(
+                store.reserve(&key(4), Structure::balanced(3).unwrap()).unwrap(),
+                None
+            );
+
+            // Two live keys keep their own counters.
+            assert_eq!(store.state(&key(21)).unwrap(), Some(KeyState::Next(2)));
+            assert_eq!(store.state(&key(22)).unwrap(), Some(KeyState::Next(2)));
+
+            // Counter 255 -> 256 is stored with three digits and read back.
+            let nine = Structure::balanced(9).unwrap();
+            let state_file = |tag: u8| {
+                std::fs::read_to_string(dir.path().join(format!("{}.state", key(tag)))).unwrap()
+            };
+            assert_eq!(state_file(6), "next=256\n");
+            assert_eq!(store.state(&key(6)).unwrap(), Some(KeyState::Next(256)));
+            assert_eq!(store.reserve(&key(6), nine).unwrap(), Some(256));
+
+            // Counter 9 -> 10 adds a digit.
+            store.register(&key(7)).unwrap();
+            for counter in 0..=9u64 {
+                assert_eq!(store.reserve(&key(7), nine).unwrap(), Some(counter));
+                if counter == 8 {
+                    assert_eq!(state_file(7), "next=9\n");
+                }
+            }
+            assert_eq!(state_file(7), "next=10\n");
+            drop(store);
+            let mut store = FileStateStore::open(dir.path()).unwrap();
+            assert_eq!(store.state(&key(7)).unwrap(), Some(KeyState::Next(10)));
+            assert_eq!(store.reserve(&key(7), nine).unwrap(), Some(10));
+        }
 
         // State survives reopening and continues where it stopped.
         let structure = Structure::balanced(4).unwrap();
@@ -451,5 +548,26 @@ mod test {
             store.reserve(&key(9), structure),
             Err(FileStateStoreError::Corrupt(_))
         ));
+
+        // A failed write keeps the key locked, because whether the update reached the disk is
+        // unknown. A directory where the temporary file should go makes the write fail.
+        store.register(&key(30)).unwrap();
+        let tmp_path = dir.path().join(format!("{}.tmp", key(30)));
+        let lock_file = dir.path().join(format!("{}.lock", key(30)));
+        std::fs::create_dir(&tmp_path).unwrap();
+        assert!(matches!(
+            store.reserve(&key(30), structure),
+            Err(FileStateStoreError::Io(_))
+        ));
+        assert!(lock_file.exists());
+        assert!(matches!(
+            store.reserve(&key(30), structure),
+            Err(FileStateStoreError::Locked(_))
+        ));
+        // Once the fault and the lock are cleared by hand, the old state is intact.
+        std::fs::remove_dir(&tmp_path).unwrap();
+        std::fs::remove_file(&lock_file).unwrap();
+        assert_eq!(store.state(&key(30)).unwrap(), Some(KeyState::Next(0)));
+        assert_eq!(store.reserve(&key(30), structure).unwrap(), Some(0));
     }
 }
