@@ -20,6 +20,14 @@
 //! calling [`sign`], and must pass `None` (stateless) whenever the state is unknown, for example
 //! after restoring a key from a backup.
 //!
+//! A counter is consumed as soon as it has been used to sign, whether or not the transaction is
+//! ever confirmed. If a broadcast fails or times out, the transaction may still have reached the
+//! network, so the counters it was signed with must be treated as spent. A caller that sends
+//! transactions should report the signed transaction, the counters it used and the next unused
+//! counter back to its own caller. A retry must then either rebroadcast the same signed
+//! transaction or sign again starting at the next unused counter, never at a counter that was
+//! already used for a different message.
+//!
 //! # Status
 //!
 //! The specification is a draft without a published security proof, and this crate has not been
