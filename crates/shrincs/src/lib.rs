@@ -481,6 +481,17 @@ impl Drop for SecretKey {
     }
 }
 
+/// A local copy of secret seed material that is wiped when it goes out of scope, on every
+/// return path. Best-effort, like the scrubbing in `SecretKey::drop`.
+struct Wiped(Node);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        core::hint::black_box(&self.0);
+    }
+}
+
 fn check_tree_size(structure: Structure, max_leaves: u64) -> Result<(), Error> {
     match structure.leaf_count() {
         Some(n) if n <= max_leaves => Ok(()),
@@ -508,14 +519,14 @@ pub fn keygen_with_limit(
     max_leaves: u64,
 ) -> Result<(SecretKey, PublicKey), Error> {
     check_tree_size(structure, max_leaves)?;
-    let sk_seed: Node = seed[0..16].try_into().expect("16 bytes");
+    let sk_seed = Wiped(seed[0..16].try_into().expect("16 bytes"));
     let pk_seed: Node = seed[32..48].try_into().expect("16 bytes");
     let h = Hasher::new(&pk_seed);
 
-    let sl_root = stateless::xmss_root(&h, &sk_seed, stateless::SPHX_LAYER_COUNT as u8 - 1, 0);
+    let sl_root = stateless::xmss_root(&h, &sk_seed.0, stateless::SPHX_LAYER_COUNT as u8 - 1, 0);
     let sf_root = fxmss::fxmss_node(
         &h,
-        &sk_seed,
+        &sk_seed.0,
         0,
         FXMSS_HEIGHT,
         structure.is_balanced(),
@@ -568,8 +579,8 @@ pub fn sign_with_limit(
     if ctx.len() > MAX_CONTEXT_SIZE {
         return Err(Error::ContextTooLong);
     }
-    let sk_seed = sk.part(0);
-    let sk_prf = sk.part(16);
+    let sk_seed = Wiped(sk.part(0));
+    let sk_prf = Wiped(sk.part(16));
     let pk_seed = sk.part(32);
     let sl_root = sk.part(48);
     let sf_root = sk.part(66);
@@ -584,8 +595,8 @@ pub fn sign_with_limit(
             &h,
             &[&sf_root, message],
             ctx,
-            &sk_seed,
-            &sk_prf,
+            &sk_seed.0,
+            &sk_prf.0,
             &sl_root,
             opt_rand,
             &mut sig,
@@ -600,7 +611,7 @@ pub fn sign_with_limit(
     // stateless component.
     let prefix = [0u8, ctx.len() as u8];
     let bound: [&[u8]; 4] = [&prefix, ctx, &sl_root, message];
-    let r = hash::prf_msg_sf(&sk_prf, &pk_seed, leaf_height, leaf_index, &bound);
+    let r = hash::prf_msg_sf(&sk_prf.0, &pk_seed, leaf_height, leaf_index, &bound);
     let digest = hash::h_msg_sf(&r, &pk_seed, &sf_root, leaf_height, leaf_index, &bound);
 
     let leaf_depth = FXMSS_HEIGHT - leaf_height;
@@ -612,7 +623,7 @@ pub fn sign_with_limit(
     fxmss::fxmss_sign(
         &h,
         &digest,
-        &sk_seed,
+        &sk_seed.0,
         leaf_index,
         leaf_height,
         structure.is_balanced(),
