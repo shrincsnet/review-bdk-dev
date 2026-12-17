@@ -546,3 +546,121 @@ fn seed_derivation_is_deterministic_and_path_dependent() {
     let signer = ShrincsSigner::stateless(sk);
     assert_eq!(signer.next_signature_sizes(2).unwrap(), vec![5777, 5777]);
 }
+
+#[test]
+fn signer_skips_finalized_inputs_that_still_list_their_leaf() {
+    let secp = Secp256k1::new();
+    let mut signer =
+        ShrincsSigner::generate(&seed(12), Structure::unbalanced(8), MemoryStateStore::new())
+            .unwrap();
+    let pk = signer.public_key();
+    let mut wallet = fallback_wallet(&pk);
+    let unsigned = build(&mut wallet, None, FeeRate::from_sat_per_vb(1).unwrap());
+    assert!(!unsigned.inputs[0].tap_scripts.is_empty());
+
+    // A final witness, with the 0xc2 leaf still described by the input.
+    let mut with_witness = unsigned.clone();
+    with_witness.inputs[0].final_script_witness =
+        Some(bdk_wallet::bitcoin::Witness::from_slice(&[[0u8; 1]]));
+    // The same with a final scriptSig.
+    let mut with_script_sig = unsigned.clone();
+    with_script_sig.inputs[0].final_script_sig = Some(ScriptBuf::new());
+
+    for mut psbt in [with_witness, with_script_sig] {
+        assert!(!psbt.inputs[0].tap_scripts.is_empty());
+        assert!(signer.sign_psbt(&mut psbt, &secp).unwrap().is_empty());
+        assert!(signer.sign_psbt_input(&mut psbt, 0, &secp).unwrap().is_empty());
+        assert!(psbt.inputs[0].proprietary.is_empty());
+        // No one-time key was spent.
+        assert_eq!(
+            signer.store().unwrap().state(&pk).unwrap(),
+            Some(KeyState::Next(0))
+        );
+    }
+}
+
+#[test]
+fn non_taproot_prevouts_are_refused() {
+    let secp = Secp256k1::new();
+    let mut signer =
+        ShrincsSigner::generate(&seed(13), Structure::unbalanced(8), MemoryStateStore::new())
+            .unwrap();
+    let pk = signer.public_key();
+    let mut wallet = fallback_wallet(&pk);
+    let unsigned = build(&mut wallet, None, FeeRate::from_sat_per_vb(1).unwrap());
+
+    // `OP_0 <32 bytes>` carrying the very same program as the real taproot output, so that only
+    // the script type tells it apart, plus scriptPubKeys of 0 and 1 bytes.
+    let taproot_script = unsigned.inputs[0]
+        .witness_utxo
+        .as_ref()
+        .unwrap()
+        .script_pubkey
+        .clone();
+    let mut p2wsh = taproot_script.as_bytes().to_vec();
+    assert_eq!(p2wsh.len(), 34);
+    p2wsh[0] = 0x00;
+    let bad_scripts = [
+        ScriptBuf::from(p2wsh),
+        ScriptBuf::new(),
+        ScriptBuf::from(vec![0x51]),
+    ];
+
+    // The signer does not panic, signs nothing and does not consume a counter.
+    for script in &bad_scripts {
+        let mut psbt = unsigned.clone();
+        psbt.inputs[0].witness_utxo.as_mut().unwrap().script_pubkey = script.clone();
+        psbt.inputs[0].non_witness_utxo = None;
+        assert!(signer.sign_psbt(&mut psbt, &secp).unwrap().is_empty());
+        assert!(psbt.inputs[0].proprietary.is_empty());
+        assert_eq!(
+            signer.store().unwrap().state(&pk).unwrap(),
+            Some(KeyState::Next(0))
+        );
+    }
+
+    // The verifier rejects a valid spend once the spent output is not a taproot output.
+    let mut psbt = unsigned.clone();
+    assert_eq!(signer.sign_psbt(&mut psbt, &secp).unwrap().len(), 1);
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+    shrincs::verify_finalized_psbt_input(&secp, &psbt, 0).unwrap();
+    let tx = psbt.clone().extract_tx_unchecked_fee_rate();
+    let mut prevouts = vec![psbt.inputs[0].witness_utxo.clone().unwrap()];
+    for script in &bad_scripts {
+        prevouts[0].script_pubkey = script.clone();
+        assert_eq!(
+            shrincs::verify_mux_input(&secp, &tx, 0, &prevouts),
+            Err(VerifyError::NotTaproot)
+        );
+    }
+}
+
+#[test]
+fn schnorr_signer_ignores_keys_whose_origin_points_elsewhere() {
+    let secp = Secp256k1::new();
+    let (_, pk) = shrincs::scheme::keygen(&seed(14), Structure::unbalanced(4)).unwrap();
+    let mut wallet = hybrid_wallet(&pk);
+    let unsigned = build(&mut wallet, None, FeeRate::from_sat_per_vb(1).unwrap());
+
+    // With the origin the wallet wrote, the key is found and signs.
+    let mut honest = unsigned.clone();
+    assert_eq!(
+        shrincs::sign_mux_schnorr(&mut honest, &master(), &secp)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(honest.inputs[0].tap_script_sigs.len(), 1);
+
+    // The same master key, but the origin names another path: the key found there is not the
+    // key of the leaf, so nothing may be signed.
+    let mut hostile = unsigned.clone();
+    assert!(!hostile.inputs[0].tap_key_origins.is_empty());
+    let elsewhere = DerivationPath::from_str("m/86'/1'/0'/0/12345").unwrap();
+    for (_, (_, path)) in hostile.inputs[0].tap_key_origins.values_mut() {
+        *path = elsewhere.clone();
+    }
+    let signed = shrincs::sign_mux_schnorr(&mut hostile, &master(), &secp).unwrap();
+    assert!(signed.is_empty());
+    assert!(hostile.inputs[0].tap_script_sigs.is_empty());
+}
