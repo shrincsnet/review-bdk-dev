@@ -42,8 +42,12 @@ fn client() -> Client {
     let url = std::env::var("P2MR_RPC_URL").expect("set P2MR_RPC_URL");
     let cookie = std::env::var("P2MR_RPC_COOKIE").expect("set P2MR_RPC_COOKIE");
     let base = Client::new(&url, Auth::CookieFile(cookie.clone().into())).unwrap();
-    if base.list_wallets().unwrap().is_empty() && base.load_wallet("p2mr-test").is_err() {
-        base.create_wallet("p2mr-test", None, None, None, None)
+    let target_wallet = "p2mr-test";
+    let loaded_wallets = base.list_wallets().unwrap();
+    if !loaded_wallets.iter().any(|n| n == target_wallet)
+        && base.load_wallet(target_wallet).is_err()
+    {
+        base.create_wallet(target_wallet, None, None, None, None)
             .unwrap();
     }
     let client = Client::new(
