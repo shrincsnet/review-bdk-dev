@@ -224,7 +224,10 @@ pub(crate) fn timelock_condition(
 /// [`build_fee_bump`] uses [`DefaultCoinSelectionAlgorithm`], which is
 /// [`BranchAndBoundCoinSelection`] with [`SingleRandomDraw`] as its fallback. Branch and bound
 /// searches for a set of inputs that avoids creating a change output; if it cannot find one,
-/// [`SingleRandomDraw`] selects UTXOs at random until the target is met.
+/// [`SingleRandomDraw`] selects UTXOs at random until the target is met. Note that this
+/// fallback does not currently skip small UTXOs whose cost to spend at the chosen fee rate is
+/// at least their value, so wallets holding such outputs may want to exclude them with
+/// [`unspendable`](Self::unspendable).
 ///
 /// For further examples see [this module](super::tx_builder)'s documentation;
 ///
