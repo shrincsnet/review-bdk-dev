@@ -9,6 +9,44 @@ pub const N: usize = 16;
 /// A 16-byte hash value.
 pub type Node = [u8; N];
 
+/// The largest total length of the caller-supplied message parts the multipart helpers accept.
+///
+/// SHA-256 encodes the message length in bits as a `u64`, so it must stay below `2**61` bytes; on
+/// targets with a narrower `usize` the hash engine's own byte counter is the tighter limit. A
+/// small margin is kept for the fixed prefixes and padding the helpers add around the parts.
+const MAX_PARTS_LEN: u64 = if usize::BITS >= 64 {
+    (1u64 << 61) - 256
+} else {
+    usize::MAX as u64 - 256
+};
+
+/// Whether the summed `lens` stay within `limit`, without any possibility of wraparound.
+fn parts_len_within(lens: impl Iterator<Item = usize>, limit: u64) -> bool {
+    let mut total: u64 = 0;
+    for len in lens {
+        total = match total.checked_add(len as u64) {
+            Some(t) if t <= limit => t,
+            _ => return false,
+        };
+    }
+    true
+}
+
+/// Feeds `parts` to `engine` after checking that their combined length is representable.
+///
+/// # Panics
+///
+/// Panics, in every build profile, if the combined length exceeds [`MAX_PARTS_LEN`].
+fn input_parts(engine: &mut sha256::HashEngine, parts: &[&[u8]]) {
+    assert!(
+        parts_len_within(parts.iter().map(|p| p.len()), MAX_PARTS_LEN),
+        "multipart message is too long to hash"
+    );
+    for p in parts {
+        engine.input(p);
+    }
+}
+
 // ADRS type flags.
 const SL_WOTS_TW_HASH: u8 = 0;
 const SL_WOTS_TW_PK: u8 = 1;
@@ -165,9 +203,7 @@ pub fn h_msg_sl(r: &Node, pk_seed: &Node, sl_root: &Node, parts: &[&[u8]]) -> [u
     e.input(r);
     e.input(pk_seed);
     e.input(sl_root);
-    for p in parts {
-        e.input(p);
-    }
+    input_parts(&mut e, parts);
     let inner = sha256::Hash::from_engine(e);
     let mut e = sha256::Hash::engine();
     e.input(r);
@@ -199,9 +235,7 @@ pub fn h_msg_sf(
     e.input(pk_seed);
     e.input(sf_root);
     e.input(&leaf);
-    for p in parts {
-        e.input(p);
-    }
+    input_parts(&mut e, parts);
     let inner = sha256::Hash::from_engine(e);
     let mut e = sha256::Hash::engine();
     e.input(r);
@@ -221,9 +255,7 @@ fn hmac_sha256(padded_key: &[u8; 64], parts: &[&[u8]]) -> [u8; 32] {
     }
     let mut e = sha256::Hash::engine();
     e.input(&ipad);
-    for p in parts {
-        e.input(p);
-    }
+    input_parts(&mut e, parts);
     let inner = sha256::Hash::from_engine(e);
     let mut e = sha256::Hash::engine();
     e.input(&opad);
@@ -318,4 +350,31 @@ pub fn merkle_root_and_path(
         idx >>= 1;
     }
     (layer[0], path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_len_boundary() {
+        assert!(parts_len_within([3usize, 4, 3].into_iter(), 10));
+        assert!(!parts_len_within([3usize, 4, 4].into_iter(), 10));
+        assert!(parts_len_within(core::iter::empty(), 0));
+    }
+
+    #[test]
+    fn parts_len_does_not_wrap() {
+        let lens = [usize::MAX, usize::MAX, usize::MAX];
+        assert!(!parts_len_within(lens.into_iter(), u64::MAX));
+        assert!(!parts_len_within(lens.into_iter(), MAX_PARTS_LEN));
+    }
+
+    #[test]
+    fn multipart_matches_concatenation() {
+        let key = [9u8; 64];
+        let split = hmac_sha256(&key, &[b"hello ", b"world"]);
+        let whole = hmac_sha256(&key, &[b"hello world"]);
+        assert_eq!(split, whole);
+    }
 }
