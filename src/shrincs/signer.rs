@@ -47,7 +47,7 @@ pub(crate) fn input_mux_leaves<C: Verification>(
         })
         .filter_map(|(_, (script, version)): (&ControlBlock, &(ScriptBuf, _))| {
             Some(InputMuxLeaf {
-                leaf: MuxLeaf::parse_script(script)?,
+                leaf: parse_mux_leaf(script)?,
                 leaf_hash: TapLeafHash::from_script(script, *version),
             })
         })
@@ -59,6 +59,108 @@ pub(crate) fn p2tr_output_key(script_pubkey: &bitcoin::Script) -> Option<XOnlyPu
         return None;
     }
     XOnlyPublicKey::from_slice(&script_pubkey.as_bytes()[2..]).ok()
+}
+
+/// Parses a leaf script of version `0xc2`, accepting non-minimal pushes.
+///
+/// Consensus accepts keys and thresholds pushed with `OP_PUSHDATA1`/`OP_PUSHDATA2` (or a data
+/// push of a small number), while the leaf parser only recognizes minimal pushes. If the script
+/// does not parse as is, it is re-encoded with minimal pushes and parsed again. The leaf hash
+/// must still be computed from the original script.
+pub(crate) fn parse_mux_leaf(script: &bitcoin::Script) -> Option<MuxLeaf<XOnlyPublicKey>> {
+    MuxLeaf::parse_script(script).or_else(|| MuxLeaf::parse_script(&minimal_pushes(script)?))
+}
+
+/// Re-encodes `script` with minimal pushes. Returns `None` if the script cannot be decoded.
+fn minimal_pushes(script: &bitcoin::Script) -> Option<ScriptBuf> {
+    use bitcoin::script::Instruction;
+
+    let mut out = Vec::with_capacity(script.len());
+    for instruction in script.instructions() {
+        match instruction.ok()? {
+            Instruction::Op(op) => out.push(op.to_u8()),
+            Instruction::PushBytes(push) => {
+                let data = push.as_bytes();
+                match data {
+                    [] => out.push(0x00),
+                    [n @ 1..=16] => out.push(0x50 + n),
+                    [0x81] => out.push(0x4f),
+                    _ => {
+                        let len = data.len();
+                        if len <= 75 {
+                            out.push(len as u8);
+                        } else if len <= 0xff {
+                            out.extend_from_slice(&[0x4c, len as u8]);
+                        } else if len <= 0xffff {
+                            out.push(0x4d);
+                            out.extend_from_slice(&(len as u16).to_le_bytes());
+                        } else {
+                            out.push(0x4e);
+                            out.extend_from_slice(&(len as u32).to_le_bytes());
+                        }
+                        out.extend_from_slice(data);
+                    }
+                }
+            }
+        }
+    }
+    Some(ScriptBuf::from_bytes(out))
+}
+
+#[cfg(test)]
+mod non_minimal_push_tests {
+    use super::*;
+
+    #[test]
+    fn pushdata1_key_is_made_minimal() {
+        let key = [0x02u8; 33];
+        let mut non_minimal = vec![0x4c, 33];
+        non_minimal.extend_from_slice(&key);
+        non_minimal.push(0xac);
+        let mut minimal = vec![33];
+        minimal.extend_from_slice(&key);
+        minimal.push(0xac);
+        assert_eq!(
+            minimal_pushes(ScriptBuf::from_bytes(non_minimal).as_script()),
+            Some(ScriptBuf::from_bytes(minimal))
+        );
+    }
+
+    #[test]
+    fn small_numbers_and_empty_pushes_are_made_minimal() {
+        // OP_PUSHDATA1 0x01 0x02 is OP_2, and OP_PUSHDATA1 0x00 is OP_0.
+        let script = ScriptBuf::from_bytes(vec![0x4c, 0x01, 0x02, 0x4c, 0x00, 0xae]);
+        assert_eq!(
+            minimal_pushes(script.as_script()),
+            Some(ScriptBuf::from_bytes(vec![0x52, 0x00, 0xae]))
+        );
+    }
+
+    #[test]
+    fn minimal_scripts_are_unchanged_and_truncated_ones_rejected() {
+        let mut minimal = vec![33];
+        minimal.extend_from_slice(&[0x02; 33]);
+        minimal.push(0xac);
+        let script = ScriptBuf::from_bytes(minimal);
+        assert_eq!(minimal_pushes(script.as_script()), Some(script.clone()));
+        // A push which claims more bytes than the script has.
+        let truncated = ScriptBuf::from_bytes(vec![0x4c, 33, 0x02]);
+        assert_eq!(minimal_pushes(truncated.as_script()), None);
+    }
+
+    #[test]
+    fn non_minimal_key_push_parses_like_the_minimal_one() {
+        let key = [0x02u8; 33];
+        let mut non_minimal = vec![0x4c, 33];
+        non_minimal.extend_from_slice(&key);
+        non_minimal.push(0xac);
+        let mut minimal = vec![33];
+        minimal.extend_from_slice(&key);
+        minimal.push(0xac);
+        let non_minimal = ScriptBuf::from_bytes(non_minimal);
+        let minimal = ScriptBuf::from_bytes(minimal);
+        assert!(parse_mux_leaf(&non_minimal) == MuxLeaf::parse_script(&minimal));
+    }
 }
 
 /// The error returned by [`ShrincsSigner`].

@@ -19,7 +19,7 @@ use miniscript::descriptor::mux::{
 use miniscript::descriptor::{MuxKey, MuxLeaf};
 
 use super::sighash::{SighashError, mux_sighash, psbt_prevouts};
-use super::signer::p2tr_output_key;
+use super::signer::{p2tr_output_key, parse_mux_leaf};
 use super::{SIGOPS_COST, TAPSCRIPT_CONTEXT, split_sighash_type};
 
 /// Why a spend through a leaf of version `0xc2` is invalid, or cannot be checked.
@@ -151,7 +151,7 @@ pub fn verify_mux_input<C: Verification>(
     if !control_block.verify_taproot_commitment(secp, output_key, script) {
         return Err(VerifyError::InvalidCommitment);
     }
-    let leaf = MuxLeaf::parse_script(script).ok_or(VerifyError::UnsupportedScript)?;
+    let leaf = parse_mux_leaf(script).ok_or(VerifyError::UnsupportedScript)?;
     let leaf_hash = TapLeafHash::from_script(script, control_block.leaf_version);
 
     // The script consumes one element per key and must leave exactly one true element.
