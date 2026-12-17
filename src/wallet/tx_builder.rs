@@ -721,7 +721,9 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
     ///
     /// By default every SHRINCS signature is assumed to be a stateless one of 5778 bytes, the
     /// largest possible. That is always safe, but a signer on the compact stateful path produces
-    /// signatures an order of magnitude smaller, and the transaction would overpay its fee.
+    /// signatures smaller than that, and the transaction would overpay its fee. With one byte
+    /// allowed for the sighash type, the stateful signature estimate ranges from 549 to 4620
+    /// bytes depending on the depth of the signing leaf.
     /// Ask the signer for the size of the signatures it will produce, for example with
     /// [`ShrincsSigner::max_next_signature_size`](crate::shrincs::ShrincsSigner::max_next_signature_size)
     /// for the number of inputs you expect, and pass it here.
