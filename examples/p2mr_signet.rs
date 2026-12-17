@@ -109,12 +109,46 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex<const N: usize>(s: &str) -> anyhow::Result<[u8; N]> {
-    ensure!(s.len() == 2 * N, "wrong length in wallet file");
+    // Only ASCII hex digits: this keeps the slicing below on character boundaries and rejects
+    // signs such as `+`, which `from_str_radix` would otherwise accept.
+    ensure!(
+        s.len() == 2 * N && s.bytes().all(|b| b.is_ascii_hexdigit()),
+        "wrong length or non-hex character in wallet file"
+    );
     let mut out = [0u8; N];
     for (i, byte) in out.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)?;
     }
     Ok(out)
+}
+
+/// CRC-32 (IEEE), used to detect a damaged wallet file.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+/// Appends the checksum line to the lines of a wallet file.
+fn seal(mut body: String) -> String {
+    let checksum = hex(&crc32(body.as_bytes()).to_be_bytes());
+    body.push_str(&checksum);
+    body.push('\n');
+    body
+}
+
+/// Makes the entries of a directory durable.
+fn sync_dir(dir: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 impl Stored {
@@ -125,35 +159,71 @@ impl Stored {
     fn load(dir: &Path) -> anyhow::Result<Self> {
         let text = fs::read_to_string(Self::path(dir))
             .context("no wallet in this directory: run `init` first")?;
-        let mut lines = text.lines();
-        let mut next = || lines.next().context("truncated wallet file");
+        Self::parse(&text)
+    }
+
+    /// Parses the content of a wallet file: the two seeds, the mode (`hybrid` or `plain`), the
+    /// secret of the secp256k1 key if the wallet has one, and a checksum of the lines before it.
+    fn parse(text: &str) -> anyhow::Result<Self> {
+        ensure!(text.is_ascii(), "wallet file is not ASCII");
+        ensure!(text.ends_with('\n'), "truncated wallet file");
+        let lines: Vec<&str> = text.lines().collect();
+        ensure!(
+            matches!(lines.len(), 4 | 5),
+            "wallet file has the wrong number of lines"
+        );
+        let (checksum, body) = lines.split_last().expect("length checked above");
+        let body_text: String = body.iter().map(|line| format!("{line}\n")).collect();
+        ensure!(
+            unhex::<4>(checksum)? == crc32(body_text.as_bytes()).to_be_bytes(),
+            "wallet file is damaged: checksum mismatch"
+        );
+        ensure!(
+            body[2] == "hybrid" || body[2] == "plain",
+            "wallet file has an unknown mode"
+        );
         Ok(Self {
-            shrincs_seed: unhex(next()?)?,
-            p521_seed: unhex(next()?)?,
-            hybrid: next()? == "hybrid",
+            shrincs_seed: unhex(body[0])?,
+            p521_seed: unhex(body[1])?,
+            hybrid: body[2] == "hybrid",
             // Absent from the files of wallets without a secp256k1 key.
-            secp256k1_secret: lines.next().map(unhex).transpose()?,
+            secp256k1_secret: body.get(3).map(|line| unhex(line)).transpose()?,
         })
     }
 
+    fn encode(&self) -> String {
+        let mut body = format!(
+            "{}\n{}\n{}\n",
+            hex(&self.shrincs_seed),
+            hex(&self.p521_seed),
+            if self.hybrid { "hybrid" } else { "plain" }
+        );
+        if let Some(secret) = &self.secp256k1_secret {
+            body.push_str(&hex(secret));
+            body.push('\n');
+        }
+        seal(body)
+    }
+
+    /// Writes the wallet file through a temporary file, so that the file is either absent or
+    /// complete, and makes it durable before returning.
     fn save(&self, dir: &Path) -> anyhow::Result<()> {
         use std::io::Write as _;
+        let path = Self::path(dir);
+        ensure!(!path.exists(), "this directory already holds a wallet");
+        let tmp = dir.join("wallet.tmp");
+        // A leftover of an `init` which crashed before the rename.
+        let _ = fs::remove_file(&tmp);
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(Self::path(dir))?;
-        writeln!(
-            file,
-            "{}\n{}\n{}",
-            hex(&self.shrincs_seed),
-            hex(&self.p521_seed),
-            if self.hybrid { "hybrid" } else { "plain" }
-        )?;
-        if let Some(secret) = &self.secp256k1_secret {
-            writeln!(file, "{}", hex(secret))?;
-        }
-        Ok(())
+        let mut file = options.open(&tmp)?;
+        file.write_all(self.encode().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, &path)?;
+        sync_dir(dir)
     }
 
     fn p521_key(&self) -> p521::SecretKey {
@@ -242,6 +312,8 @@ fn main() -> anyhow::Result<()> {
             Structure::unbalanced(TREE_DEPTH),
             FileStateStore::open(&state_dir)?,
         )?;
+        // Make the entry of the state directory durable before the address is shown.
+        sync_dir(&args.dir)?;
         print_status(&open_wallet(&stored, &signer.public_key(), args.network)?);
         return Ok(());
     }
@@ -348,4 +420,97 @@ fn random_aux() -> [u8; 32] {
     let mut aux = [0u8; 32];
     thread_rng().fill_bytes(&mut aux);
     aux
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(secp256k1: bool) -> Stored {
+        Stored {
+            shrincs_seed: [0x11; 48],
+            p521_seed: [0x22; 32],
+            hybrid: true,
+            secp256k1_secret: secp256k1.then_some([0x33; 32]),
+        }
+    }
+
+    /// Edits the lines before the checksum and seals the file again with a valid checksum.
+    fn edit_and_reseal(text: &str, edit: impl FnOnce(&mut Vec<String>)) -> String {
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        lines.pop();
+        edit(&mut lines);
+        seal(lines.iter().map(|line| format!("{line}\n")).collect())
+    }
+
+    #[test]
+    fn round_trip() {
+        for secp256k1 in [false, true] {
+            let stored = sample(secp256k1);
+            let loaded = Stored::parse(&stored.encode()).unwrap();
+            assert_eq!(loaded.shrincs_seed, stored.shrincs_seed);
+            assert_eq!(loaded.p521_seed, stored.p521_seed);
+            assert_eq!(loaded.hybrid, stored.hybrid);
+            assert_eq!(loaded.secp256k1_secret, stored.secp256k1_secret);
+        }
+    }
+
+    #[test]
+    fn truncated_files_are_rejected() {
+        let text = sample(true).encode();
+        let lines: Vec<&str> = text.lines().collect();
+        for keep in 0..lines.len() {
+            let cut: String = lines[..keep].iter().map(|l| format!("{l}\n")).collect();
+            assert!(Stored::parse(&cut).is_err(), "{keep} lines loaded");
+        }
+        // Cut in the middle of the last line.
+        assert!(Stored::parse(&text[..text.len() - 3]).is_err());
+        // A secp256k1 wallet cut after its mode line must not load as a plain one.
+        let without_secret = edit_and_reseal(&text, |lines| {
+            lines.remove(3);
+        });
+        assert!(!Stored::parse(&without_secret).unwrap().secp256k1_secret.is_some());
+        assert!(Stored::parse(&text.replace(&hex(&[0x33; 32]), "")).is_err());
+    }
+
+    #[test]
+    fn damaged_mode_line_is_rejected() {
+        let text = sample(false).encode();
+        // Damaged, with the checksum still matching the damaged content.
+        let resealed = edit_and_reseal(&text, |lines| lines[2] = "hybri".into());
+        assert!(Stored::parse(&resealed).is_err());
+        // Damaged without a matching checksum.
+        assert!(Stored::parse(&text.replace("hybrid", "hybri")).is_err());
+    }
+
+    #[test]
+    fn non_ascii_input_is_an_error() {
+        // Four bytes long, with a three-byte character at the start.
+        assert!(unhex::<2>("\u{20ac}a").is_err());
+        let text = sample(false).encode().replacen('1', "\u{20ac}", 1);
+        assert!(Stored::parse(&text).is_err());
+    }
+
+    #[test]
+    fn flipped_seed_digit_is_rejected() {
+        let text = sample(false).encode();
+        assert!(Stored::parse(&text.replacen('1', "2", 1)).is_err());
+        // A sign is not a hex digit, even with a matching checksum.
+        let resealed = edit_and_reseal(&text, |lines| lines[0].replace_range(0..1, "+"));
+        assert!(Stored::parse(&resealed).is_err());
+    }
+
+    #[test]
+    fn save_and_load() {
+        let dir = std::env::temp_dir().join(format!("p2mr-signet-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let stored = sample(true);
+        stored.save(&dir).unwrap();
+        assert!(!dir.join("wallet.tmp").exists());
+        let loaded = Stored::load(&dir).unwrap();
+        assert_eq!(loaded.shrincs_seed, stored.shrincs_seed);
+        // A wallet is never overwritten.
+        assert!(stored.save(&dir).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
