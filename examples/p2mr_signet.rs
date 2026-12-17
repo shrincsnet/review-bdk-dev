@@ -90,7 +90,7 @@ enum Command {
         address: String,
         sats: u64,
         /// Fee rate in sat/vB.
-        #[clap(long, default_value = "2")]
+        #[clap(long, default_value = "2", value_parser = clap::value_parser!(u64).range(1..))]
         fee_rate: u64,
     },
 }
@@ -234,14 +234,28 @@ fn main() -> anyhow::Result<()> {
             let (secret, _) = Secp256k1::new().generate_keypair(&mut thread_rng());
             stored.secp256k1_secret = Some(secret.secret_bytes());
         }
-        stored.save(&args.dir)?;
         // Registering the key is what entitles it to compact, stateful signatures. It happens
-        // exactly once, here, when the key is generated.
-        let signer = ShrincsSigner::generate(
-            &stored.shrincs_seed,
-            Structure::unbalanced(TREE_DEPTH),
-            FileStateStore::open(&state_dir)?,
-        )?;
+        // exactly once, here, when the key is generated. It comes before the wallet file is
+        // written, so that a failure leaves nothing behind that blocks a retry of `init`.
+        let state_existed = state_dir.exists();
+        let setup = (|| -> anyhow::Result<ShrincsSigner<FileStateStore>> {
+            let signer = ShrincsSigner::generate(
+                &stored.shrincs_seed,
+                Structure::unbalanced(TREE_DEPTH),
+                FileStateStore::open(&state_dir)?,
+            )?;
+            stored.save(&args.dir)?;
+            Ok(signer)
+        })();
+        let signer = match setup {
+            Ok(signer) => signer,
+            Err(e) => {
+                if !state_existed {
+                    let _ = fs::remove_dir_all(&state_dir).or_else(|_| fs::remove_file(&state_dir));
+                }
+                return Err(e);
+            }
+        };
         print_status(&open_wallet(&stored, &signer.public_key(), args.network)?);
         return Ok(());
     }
@@ -265,24 +279,40 @@ fn main() -> anyhow::Result<()> {
             fee_rate,
         } => {
             let address = Address::from_str(&address)?.require_network(args.network)?;
-            let fee_rate = FeeRate::from_sat_per_vb(fee_rate).context("fee rate too high")?;
+            let fee_rate = checked_fee_rate(fee_rate)?;
             let mut signer = ShrincsSigner::new(secret_key, FileStateStore::open(&state_dir)?);
             let p521_key = stored.p521_key();
             let secp256k1_key = stored.secp256k1_key()?;
 
-            let inputs = wallet_inputs_upper_bound(&wallet);
-            let mut builder = wallet.build_tx();
-            builder
-                .add_recipient(address.script_pubkey(), Amount::from_sat(sats))
-                .fee_rate(fee_rate);
-            match leaf {
+            // Budget the signature size for the inputs the wallet really selects: start from one
+            // input and rebuild only if the selected inputs need a larger signature. No counter
+            // is reserved while sizing.
+            let mut budget_inputs = 1;
+            let mut psbt = loop {
+                let mut builder = wallet.build_tx();
+                builder
+                    .add_recipient(address.script_pubkey(), Amount::from_sat(sats))
+                    .fee_rate(fee_rate);
                 // Tell the wallet which witness to budget the fee for.
-                Leaf::Ecc => builder.p2mr_ecc_spend(),
-                Leaf::Pqc => {
-                    builder.shrincs_signature_size(signer.max_next_signature_size(inputs)?)
+                let budget = match leaf {
+                    Leaf::Ecc => {
+                        builder.p2mr_ecc_spend();
+                        None
+                    }
+                    Leaf::Pqc => {
+                        let size = signer.max_next_signature_size(budget_inputs)?;
+                        builder.shrincs_signature_size(size);
+                        Some(size)
+                    }
+                };
+                let psbt = builder.finish()?;
+                match budget {
+                    Some(size) if signer.max_next_signature_size(psbt.inputs.len())? > size => {
+                        budget_inputs = psbt.inputs.len();
+                    }
+                    _ => break psbt,
                 }
             };
-            let mut psbt = builder.finish()?;
 
             let signed = match leaf {
                 Leaf::Ecc => {
@@ -339,13 +369,51 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An upper bound on the number of inputs the next transaction can have: every coin.
-fn wallet_inputs_upper_bound(wallet: &Wallet) -> usize {
-    wallet.list_unspent().count().max(1)
+/// Converts a fee rate in sat/vB, refusing one which nodes would not relay.
+fn checked_fee_rate(sat_per_vb: u64) -> anyhow::Result<FeeRate> {
+    let rate = FeeRate::from_sat_per_vb(sat_per_vb).context("fee rate too high")?;
+    ensure!(
+        rate >= FeeRate::BROADCAST_MIN,
+        "the fee rate is below the minimum relay fee rate"
+    );
+    Ok(rate)
 }
 
 fn random_aux() -> [u8; 32] {
     let mut aux = [0u8; 32];
     thread_rng().fill_bytes(&mut aux);
     aux
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_fee_rate_is_rejected() {
+        assert!(checked_fee_rate(0).is_err());
+        assert!(checked_fee_rate(1).is_ok());
+    }
+
+    #[test]
+    fn cli_rejects_zero_fee_rate() {
+        let parse = |rate: &str| {
+            Args::try_parse_from([
+                "p2mr_signet",
+                "--dir",
+                "d",
+                "--electrum",
+                "tcp://localhost:50001",
+                "spend",
+                "--leaf",
+                "ecc",
+                "--fee-rate",
+                rate,
+                "addr",
+                "1000",
+            ])
+        };
+        assert!(parse("0").is_err());
+        assert!(parse("1").is_ok());
+    }
 }
