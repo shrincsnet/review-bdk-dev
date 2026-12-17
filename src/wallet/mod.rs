@@ -2701,6 +2701,70 @@ impl Wallet {
 /// [`Time`]: bitcoin::absolute::Time
 #[cfg(all(bdk_wallet_unstable, feature = "bdk-tx"))]
 fn status_from_position(pos: ChainPosition<ConfirmationBlockTime>) -> Option<ConfirmationStatus> {
+    match pos {
+        ChainPosition::Confirmed { anchor, .. } => {
+            let height =
+                absolute::Height::from_consensus(anchor.confirmation_height_upper_bound()).ok()?;
+            // An out-of-range timestamp must not discard the (valid) confirmation height.
+            let prev_mtp = u32::try_from(anchor.confirmation_time)
+                .ok()
+                .and_then(|t| absolute::Time::from_consensus(t).ok());
+            Some(ConfirmationStatus { height, prev_mtp })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(all(bdk_wallet_unstable, feature = "bdk-tx"))]
+#[cfg(test)]
+mod status_from_position_tests {
+    use super::*;
+    use bitcoin::hashes::Hash as _;
+
+    fn confirmed(height: u32, confirmation_time: u64) -> ChainPosition<ConfirmationBlockTime> {
+        ChainPosition::Confirmed {
+            anchor: ConfirmationBlockTime {
+                block_id: BlockId {
+                    height,
+                    hash: bitcoin::BlockHash::all_zeros(),
+                },
+                confirmation_time,
+            },
+            transitively: None,
+        }
+    }
+
+    #[test]
+    fn keeps_height_when_time_is_below_lock_time_threshold() {
+        let status = status_from_position(confirmed(100, 1_000)).expect("must be confirmed");
+        assert_eq!(status.height.to_consensus_u32(), 100);
+        assert!(status.prev_mtp.is_none());
+    }
+
+    #[test]
+    fn keeps_height_when_time_exceeds_u32() {
+        let status =
+            status_from_position(confirmed(100, u64::from(u32::MAX) + 1)).expect("must be confirmed");
+        assert_eq!(status.height.to_consensus_u32(), 100);
+        assert!(status.prev_mtp.is_none());
+    }
+
+    #[test]
+    fn keeps_time_when_in_range() {
+        let status =
+            status_from_position(confirmed(100, 1_700_000_000)).expect("must be confirmed");
+        assert_eq!(status.height.to_consensus_u32(), 100);
+        assert_eq!(
+            status.prev_mtp.map(|t| t.to_consensus_u32()),
+            Some(1_700_000_000)
+        );
+    }
+}
+
+/// Previous implementation, superseded by [`status_from_position`].
+#[cfg(all(bdk_wallet_unstable, feature = "bdk-tx"))]
+#[allow(dead_code)]
+fn status_from_position_legacy(pos: ChainPosition<ConfirmationBlockTime>) -> Option<ConfirmationStatus> {
     if let ChainPosition::Confirmed { anchor, .. } = pos {
         let conf_height = anchor.confirmation_height_upper_bound();
         let height = absolute::Height::from_consensus(conf_height).ok()?;
