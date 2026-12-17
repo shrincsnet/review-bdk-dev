@@ -152,10 +152,17 @@ pub fn seed_from_xprv<C: Signing>(
 ) -> Result<[u8; bdk_shrincs::SEED_SIZE], bitcoin::bip32::Error> {
     let child = xprv.derive_priv(secp, path)?;
     let mut engine = HmacEngine::<sha512::Hash>::new(b"bdk SHRINCS seed");
-    engine.input(&child.private_key.secret_bytes());
+    // Best-effort scrubbing of the temporary buffers we own.
+    let mut key_bytes = child.private_key.secret_bytes();
+    engine.input(&key_bytes);
+    key_bytes.fill(0);
+    core::hint::black_box(&key_bytes);
     let mac = Hmac::<sha512::Hash>::from_engine(engine);
+    let mut mac_bytes = mac.to_byte_array();
     let mut seed = [0u8; bdk_shrincs::SEED_SIZE];
-    seed.copy_from_slice(&mac.as_byte_array()[..bdk_shrincs::SEED_SIZE]);
+    seed.copy_from_slice(&mac_bytes[..bdk_shrincs::SEED_SIZE]);
+    mac_bytes.fill(0);
+    core::hint::black_box(&mac_bytes);
     Ok(seed)
 }
 
