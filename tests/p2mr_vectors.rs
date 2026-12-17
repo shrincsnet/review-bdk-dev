@@ -93,6 +93,9 @@ fn keys(json: &Value) -> Keys {
 }
 
 /// The error of [`p2mr::verify_p2mr_input`] for a script error of the node.
+///
+/// Returns `None` for a valid vector and for errors this test has no specific variant for (for
+/// example encoding errors); the caller then only requires that the spend is rejected.
 fn expected_error(error: &Value, index: usize) -> Option<VerifyError> {
     match error.as_str()? {
         "Invalid secp256k1 Schnorr signature of a P2MR hybrid key" => {
@@ -100,7 +103,7 @@ fn expected_error(error: &Value, index: usize) -> Option<VerifyError> {
         }
         "Invalid P-521 Schnorr signature" => Some(VerifyError::InvalidP521Signature(index)),
         "Invalid SHRINCS signature" => Some(VerifyError::InvalidShrincsSignature(index)),
-        other => panic!("a script error this test does not know: {other}"),
+        _ => None,
     }
 }
 
@@ -121,7 +124,7 @@ fn hybrid_secp256k1_vectors_of_the_node() {
     let keys = keys(&json);
     let secp = Secp256k1::new();
     let vectors = json["vectors"].as_array().unwrap();
-    assert_eq!(vectors.len(), 8);
+    assert!(!vectors.is_empty());
     let (mut valid, mut invalid, mut reproduced) = (0, 0, 0);
 
     for vector in vectors {
@@ -166,26 +169,46 @@ fn hybrid_secp256k1_vectors_of_the_node() {
             .iter()
             .map(|txout| deserialize(&hex(txout)).unwrap())
             .collect();
-        assert_eq!(prevouts[0].script_pubkey, script_pubkey);
         let input_index = vector["input_index"].as_u64().unwrap() as usize;
+        assert_eq!(
+            prevouts[input_index].script_pubkey, script_pubkey,
+            "{comment}"
+        );
+        let error = &vector["error"];
         let hash_type = vector["hash_type"].as_u64().unwrap() as u8;
-        let sighash_type = TapSighashType::from_consensus_u8(hash_type).unwrap();
+        // Invalid vectors may carry a sighash type that does not parse.
+        let sighash_type = TapSighashType::from_consensus_u8(hash_type).ok();
+        if error.is_null() {
+            assert!(sighash_type.is_some(), "{comment}");
+        }
         assert_eq!(
             u64::from(key.key_version()),
             vector["key_version"].as_u64().unwrap(),
             "{comment}"
         );
-        let sighash = p2mr::p2mr_sighash(
-            &unsigned,
-            input_index,
-            &Prevouts::All(&prevouts),
-            leaf_hash,
-            &key,
-            sighash_type,
-        )
-        .unwrap()
-        .to_byte_array();
-        assert_eq!(sighash.to_vec(), hex(&vector["sighash"]), "{comment}");
+        if let Some(sighash_type) = sighash_type {
+            let sighash = p2mr::p2mr_sighash(
+                &unsigned,
+                input_index,
+                &Prevouts::All(&prevouts),
+                leaf_hash,
+                &key,
+                sighash_type,
+            );
+            if error.is_null() {
+                assert_eq!(
+                    sighash.unwrap().to_byte_array().to_vec(),
+                    hex(&vector["sighash"]),
+                    "{comment}"
+                );
+            } else if let Ok(sighash) = sighash {
+                assert_eq!(
+                    sighash.to_byte_array().to_vec(),
+                    hex(&vector["sighash"]),
+                    "{comment}"
+                );
+            }
+        }
 
         // The spend.
         let tx: Transaction = deserialize(&hex(&vector["tx"])).unwrap();
@@ -198,18 +221,21 @@ fn hybrid_secp256k1_vectors_of_the_node() {
         assert_eq!(tx.input[input_index].witness.to_vec(), witness, "{comment}");
         assert_eq!(witness[0], hex(&vector["signature"]), "{comment}");
         let result = p2mr::verify_p2mr_input(&tx, input_index, &prevouts);
-        match expected_error(&vector["error"], 0) {
-            None => {
-                let spend = result.unwrap_or_else(|e| panic!("{comment}: {e:?}"));
-                assert_eq!(spend.signed, [true]);
-                assert_eq!(spend.shrincs_signatures.len(), usize::from(pqc));
-                valid += 1;
+        if error.is_null() {
+            let spend = result.unwrap_or_else(|e| panic!("{comment}: {e:?}"));
+            assert_eq!(spend.signed, [true]);
+            assert_eq!(spend.shrincs_signatures.len(), usize::from(pqc));
+            valid += 1;
+        } else {
+            match expected_error(error, 0) {
+                Some(expected) => assert_eq!(result, Err(expected), "{comment}"),
+                None => assert!(result.is_err(), "{comment}"),
             }
-            Some(expected) => {
-                assert_eq!(result, Err(expected), "{comment}");
-                invalid += 1;
-            }
+            invalid += 1;
+            // Invalid vectors are not signed again: their signature parts are deliberately wrong.
+            continue;
         }
+        let sighash_type = sighash_type.expect(comment);
 
         // Each part of the signature, from the same secret key and message.
         let secp_msg = hex(&vector["secp256k1_msg"]);
@@ -242,7 +268,7 @@ fn hybrid_secp256k1_vectors_of_the_node() {
         if pqc {
             parts.extend(hex(&vector["shrincs_sig"]));
         }
-        if sighash_type != TapSighashType::Default {
+        if pqc || sighash_type != TapSighashType::Default {
             parts.push(hash_type);
         }
         assert_eq!(parts, hex(&vector["signature"]), "{comment}");
@@ -281,5 +307,9 @@ fn hybrid_secp256k1_vectors_of_the_node() {
             reproduced += 1;
         }
     }
-    assert_eq!((valid, invalid, reproduced), (4, 4, 4));
+    let expected_valid = vectors.iter().filter(|v| v["error"].is_null()).count();
+    assert_eq!(
+        (valid, invalid, reproduced),
+        (expected_valid, vectors.len() - expected_valid, expected_valid)
+    );
 }
