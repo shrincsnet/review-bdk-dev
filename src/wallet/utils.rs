@@ -50,8 +50,12 @@ pub(crate) fn check_nsequence_rbf(sequence: Sequence, csv: Sequence) -> bool {
         return false;
     }
 
-    // The value should be at least `csv`
-    if sequence < csv {
+    // The value should be at least `csv`. Only the low 16 bits carry the relative locktime
+    // value (BIP 68/112); the other bits must not influence the comparison.
+    const LOCKTIME_VALUE_MASK: u32 = 0x0000_FFFF;
+    if (sequence.to_consensus_u32() & LOCKTIME_VALUE_MASK)
+        < (csv.to_consensus_u32() & LOCKTIME_VALUE_MASK)
+    {
         return false;
     }
 
@@ -156,6 +160,20 @@ mod test {
     #[test]
     fn test_check_nsequence_rbf_mask() {
         let result = check_nsequence_rbf(Sequence(0x3f + 10_000), Sequence(5000));
+        assert!(result);
+    }
+
+    #[test]
+    fn test_check_nsequence_rbf_ignores_high_bits_in_sequence() {
+        // Bit 16 is ignored by consensus, so the effective value is 100 which is below 5000.
+        let result = check_nsequence_rbf(Sequence(0x0001_0000 | 100), Sequence(5000));
+        assert!(!result);
+    }
+
+    #[test]
+    fn test_check_nsequence_rbf_ignores_high_bits_in_csv() {
+        // Bit 16 of the requirement is ignored, so the effective requirement is 10.
+        let result = check_nsequence_rbf(Sequence(100), Sequence(0x0001_0000 | 10));
         assert!(result);
     }
 
