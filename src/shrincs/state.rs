@@ -15,6 +15,11 @@
 //!   state and must sign statelessly.
 //! * State must not be backed up, restored, copied between devices, or rolled back.
 //!
+//! Keep the state storage apart from wherever the seeds are kept and backed up. If the seeds and
+//! the counters share a directory, a backup of the seeds carries a counter that will be stale after
+//! a restore. Never back up, copy or restore state, and treat a key restored from a seed backup as
+//! a new key that has no state.
+//!
 //! [`MemoryStateStore`] is for tests and for keys which live no longer than the process.
 //! [`FileStateStore`] persists counters on a filesystem, which is only as rollback-resistant as
 //! the storage underneath it; see its documentation.

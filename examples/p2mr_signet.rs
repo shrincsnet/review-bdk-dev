@@ -3,6 +3,8 @@
 //!
 //! ```sh
 //! export ELECTRUM_URL=tcp://host:50001
+//! # The SHRINCS state must live OUTSIDE the seed directory (and outside any backup):
+//! export P2MR_STATE_DIR=./p2mr-signet-state
 //! cargo run --release --example p2mr_signet -- --dir ./p2mr-signet init
 //! # ... pay the printed address ...
 //! cargo run --release --example p2mr_signet -- --dir ./p2mr-signet status
@@ -24,7 +26,11 @@
 //! version: with the SHRINCS key, and with the other keys too if the wallet is a hybrid one. The
 //! change returns to the same address.
 //!
-//! `<dir>` holds the seeds of the keys and the SHRINCS signing state. Never copy or restore it.
+//! `<dir>` holds the seeds of the keys. The SHRINCS signing state (the one-time key counters) is
+//! kept in a different directory, given by `--state-dir` or `P2MR_STATE_DIR`, which must not be
+//! inside `<dir>` (the example refuses to run if it is). The state directory must never be
+//! backed up, copied or restored: a copy or restored backup rolls the counters back and makes the
+//! key reuse one-time leaves. A key restored from a seed backup must be treated as a new key.
 
 #![allow(clippy::print_stdout)]
 
@@ -48,9 +54,13 @@ const TREE_DEPTH: u8 = 16;
 
 #[derive(Parser)]
 struct Args {
-    /// Directory holding the seeds of the keys and the SHRINCS signing state.
+    /// Directory holding the seeds of the keys. This is the part you back up.
     #[clap(long, env = "P2MR_DIR")]
     dir: PathBuf,
+    /// Directory holding the SHRINCS signing state. It must not be inside `--dir`, and must
+    /// never be backed up, copied or restored.
+    #[clap(long, env = "P2MR_STATE_DIR")]
+    state_dir: PathBuf,
     /// Bitcoin network.
     #[clap(long, env = "BITCOIN_NETWORK", default_value = "signet")]
     network: Network,
@@ -214,7 +224,13 @@ fn print_status(wallet: &Wallet) {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let state_dir = args.dir.join("shrincs-state");
+    let state_dir = args.state_dir.clone();
+    ensure_state_dir_outside(&args.dir, &state_dir)?;
+    println!(
+        "WARNING: {} holds SHRINCS signing state. Never back it up, copy it or restore it. \
+         A key restored from a seed backup must be treated as a new key.",
+        state_dir.display()
+    );
 
     if let Command::Init { hybrid, secp256k1 } = args.command {
         fs::create_dir_all(&args.dir)?;
@@ -348,4 +364,65 @@ fn random_aux() -> [u8; 32] {
     let mut aux = [0u8; 32];
     thread_rng().fill_bytes(&mut aux);
     aux
+}
+
+/// Makes a path absolute and symlink-free, even if its last components do not exist yet.
+fn resolve(path: &Path) -> anyhow::Result<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        match existing.file_name() {
+            Some(name) => {
+                tail.push(name.to_owned());
+                existing.pop();
+            }
+            None => break,
+        }
+    }
+    if existing.as_os_str().is_empty() {
+        existing = PathBuf::from(".");
+    }
+    let mut out = existing.canonicalize()?;
+    for name in tail.iter().rev() {
+        out.push(name);
+    }
+    Ok(out)
+}
+
+/// Fails if the state directory and the seed directory are the same or one is inside the other,
+/// because a backup of the seeds would then carry the counters too.
+fn ensure_state_dir_outside(dir: &Path, state_dir: &Path) -> anyhow::Result<()> {
+    let dir = resolve(dir)?;
+    let state_dir = resolve(state_dir)?;
+    ensure!(
+        !state_dir.starts_with(&dir) && !dir.starts_with(&state_dir),
+        "the SHRINCS state directory ({}) must be separate from the seed directory ({}): \
+         backing up the seeds must never back up the counters",
+        state_dir.display(),
+        dir.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_dir_inside_wallet_dir_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wallet = tmp.path().join("wallet-dir");
+
+        // Not created yet.
+        assert!(ensure_state_dir_outside(&wallet, &wallet.join("shrincs-state")).is_err());
+        assert!(ensure_state_dir_outside(&wallet, &wallet).is_err());
+        assert!(ensure_state_dir_outside(&wallet.join("inner"), &wallet).is_err());
+
+        // Already created.
+        fs::create_dir_all(wallet.join("shrincs-state")).unwrap();
+        assert!(ensure_state_dir_outside(&wallet, &wallet.join("shrincs-state")).is_err());
+
+        // A sibling directory is fine.
+        assert!(ensure_state_dir_outside(&wallet, &tmp.path().join("state")).is_ok());
+    }
 }
