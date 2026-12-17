@@ -14,15 +14,28 @@ pub const SPHX_FORS_COUNT: usize = 10;
 
 pub const SPHX_XMSS_SIGNATURE_SIZE: usize = WOTS_TW_CHAINS_SIZE + N * SPHX_XMSS_HEIGHT as usize;
 pub const HYPERTREE_SIGNATURE_SIZE: usize = SPHX_LAYER_COUNT * SPHX_XMSS_SIGNATURE_SIZE;
-pub const FORS_DIGEST_SIZE: usize = 17;
+pub const FORS_DIGEST_SIZE: usize = (SPHX_FORS_COUNT * SPHX_FORS_HEIGHT as usize).div_ceil(8);
 pub const FORS_SIGNATURE_SIZE: usize = N * SPHX_FORS_COUNT * (SPHX_FORS_HEIGHT as usize + 1);
 pub const SPHX_TREE_INDEX_BITS: u32 = SPHX_XMSS_HEIGHT * (SPHX_LAYER_COUNT as u32 - 1);
-pub const SPHX_DIGEST_TREE_INDEX_SIZE: usize = 5;
-pub const SPHX_DIGEST_LEAF_INDEX_SIZE: usize = 2;
+pub const SPHX_DIGEST_TREE_INDEX_SIZE: usize = (SPHX_TREE_INDEX_BITS as usize).div_ceil(8);
+pub const SPHX_DIGEST_LEAF_INDEX_SIZE: usize = (SPHX_XMSS_HEIGHT as usize).div_ceil(8);
 pub const SPHX_SIGNATURE_SIZE: usize = N + FORS_SIGNATURE_SIZE + HYPERTREE_SIGNATURE_SIZE;
 
 const XMSS_LEAVES: usize = 1 << SPHX_XMSS_HEIGHT;
 const FORS_LEAVES: usize = 1 << SPHX_FORS_HEIGHT;
+
+// The digest sections must match the parameters and fit in the 32-byte message digest.
+const _: () = assert!(FORS_DIGEST_SIZE == 17);
+const _: () = assert!(SPHX_DIGEST_TREE_INDEX_SIZE == 5);
+const _: () = assert!(SPHX_DIGEST_LEAF_INDEX_SIZE == 2);
+const _: () = assert!(FORS_DIGEST_SIZE * 8 >= SPHX_FORS_COUNT * SPHX_FORS_HEIGHT as usize);
+const _: () = assert!(SPHX_DIGEST_TREE_INDEX_SIZE * 8 >= SPHX_TREE_INDEX_BITS as usize);
+const _: () = assert!(SPHX_DIGEST_TREE_INDEX_SIZE <= 8);
+const _: () = assert!(SPHX_DIGEST_LEAF_INDEX_SIZE * 8 >= SPHX_XMSS_HEIGHT as usize);
+const _: () = assert!(SPHX_DIGEST_LEAF_INDEX_SIZE <= 4);
+const _: () = assert!(
+    FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE + SPHX_DIGEST_LEAF_INDEX_SIZE <= 32
+);
 
 /// All WOTS-TW public keys of one XMSS tree, i.e. its leaf layer.
 fn xmss_leaves(h: &Hasher, sk_seed: &Node, layer: u8, tree: u64) -> Vec<Node> {
@@ -212,8 +225,10 @@ fn digest_message(
         .copy_from_slice(&digest[FORS_DIGEST_SIZE..FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE]);
     let tree_index = u64::from_be_bytes(tree_bytes) % (1u64 << SPHX_TREE_INDEX_BITS);
     let off = FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE;
-    let leaf_index =
-        u32::from(u16::from_be_bytes([digest[off], digest[off + 1]])) % XMSS_LEAVES as u32;
+    let mut leaf_buf = [0u8; 4];
+    leaf_buf[4 - SPHX_DIGEST_LEAF_INDEX_SIZE..]
+        .copy_from_slice(&digest[off..off + SPHX_DIGEST_LEAF_INDEX_SIZE]);
+    let leaf_index = u32::from_be_bytes(leaf_buf) % XMSS_LEAVES as u32;
     (fors_digest, tree_index, leaf_index)
 }
 
@@ -277,4 +292,21 @@ pub fn slh_dsa_verify(
         leaf_index,
         sl_root,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digest_sizes_follow_parameters() {
+        assert_eq!(FORS_DIGEST_SIZE, 17);
+        assert_eq!(SPHX_DIGEST_TREE_INDEX_SIZE, 5);
+        assert_eq!(SPHX_DIGEST_LEAF_INDEX_SIZE, 2);
+        // Every FORS index bit is covered by the digest, so base_2b never zero-pads.
+        assert!(FORS_DIGEST_SIZE * 8 >= SPHX_FORS_COUNT * SPHX_FORS_HEIGHT as usize);
+        assert!(
+            FORS_DIGEST_SIZE + SPHX_DIGEST_TREE_INDEX_SIZE + SPHX_DIGEST_LEAF_INDEX_SIZE <= 32
+        );
+    }
 }
