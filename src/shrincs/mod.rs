@@ -20,6 +20,11 @@
 //!   descriptors are only as safe as their other spending paths until a soft fork activates.
 //! * A P2TR output's key path remains spendable with a (quantum-vulnerable) Schnorr signature. A
 //!   SHRINCS leaf gives a P2TR output a post-quantum spending path, not post-quantum security.
+//! * [`hybrid_descriptor`] does not change this. Its internal key has no known private key, but the
+//!   output key is still a secp256k1 point, so an attacker able to solve the elliptic curve
+//!   discrete logarithm problem can sign a key path spend and ignore the scripts. The hybrid is
+//!   only secure against classical adversaries. Against a quantum-capable adversary, use a pure
+//!   `mr()` output, whose output is not a secp256k1 point.
 //!
 //! # Descriptors
 //!
@@ -174,8 +179,16 @@ pub fn fallback_descriptor(internal_key: impl fmt::Display, key: &PublicKey) -> 
 /// `tr(<unspendable>,multi_mux(2,schnorr_key,shrincs(key)))`.
 ///
 /// `schnorr_key` is any descriptor key expression, for example `xpub.../0/*`. The internal key is
-/// [`UNSPENDABLE_INTERNAL_KEY`], so there is no key path. A spend needs both signatures, so it is
-/// as secure as the stronger of the two schemes.
+/// [`UNSPENDABLE_INTERNAL_KEY`], which has no known private key, so an ordinary signer cannot
+/// make a key path spend. A script path spend needs both signatures.
+///
+/// # Security
+///
+/// This is secure against classical adversaries only. The taproot output key is still a secp256k1
+/// point, so an attacker able to solve the elliptic curve discrete logarithm problem can compute
+/// a key path spend directly, without either signature in the script. The SHRINCS key adds no
+/// protection against such an attacker. If that threat matters, use a pure `mr()` output instead
+/// of a taproot output with a secp256k1 output key.
 pub fn hybrid_descriptor(schnorr_key: impl fmt::Display, key: &PublicKey) -> String {
     format!("tr({UNSPENDABLE_INTERNAL_KEY},multi_mux(2,{schnorr_key},shrincs({key})))")
 }
