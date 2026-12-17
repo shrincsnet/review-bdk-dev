@@ -110,8 +110,10 @@ pub fn fxmss_pubkey_from_sig(
     message_digest: &[u8; 32],
 ) -> Option<Node> {
     let leaf_depth = FXMSS_HEIGHT - leaf_height;
+    if signature.len() != WOTS_C_SIGNATURE_SIZE + leaf_depth as usize * N {
+        return None;
+    }
     let (wots_sig, auth) = signature.split_at(WOTS_C_SIGNATURE_SIZE);
-    debug_assert_eq!(auth.len(), leaf_depth as usize * N);
     let mut node =
         wots::wots_c_pubkey_from_sig(h, wots_sig, message_digest, leaf_height, leaf_index)?;
     for level in 0..leaf_depth {
@@ -126,4 +128,31 @@ pub fn fxmss_pubkey_from_sig(
         };
     }
     Some(node)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrong_length_signatures_return_none() {
+        let h = Hasher::new(&[7u8; 16]);
+        let digest = [0u8; 32];
+        let buf = [0u8; 700];
+        let leaf_height = FXMSS_HEIGHT - 5;
+        let valid_len = WOTS_C_SIGNATURE_SIZE + 5 * N;
+        for len in 0..buf.len() {
+            if len != valid_len {
+                assert!(
+                    fxmss_pubkey_from_sig(&h, 0, leaf_height, &buf[..len], &digest).is_none()
+                );
+            }
+            if len != WOTS_C_SIGNATURE_SIZE {
+                assert!(
+                    wots::wots_c_pubkey_from_sig(&h, &buf[..len], &digest, leaf_height, 0)
+                        .is_none()
+                );
+            }
+        }
+    }
 }
