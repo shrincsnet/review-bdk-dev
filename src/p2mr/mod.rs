@@ -265,6 +265,38 @@ fn key_is_ours(
         && part_matches(key.secp256k1(), secp256k1)
 }
 
+/// Whether an earlier entry of a leaf that can be signed for has the same SHRINCS key as the entry
+/// at `position`. Signing both would spend two state counters of one key on one input, so only the
+/// first is signed.
+fn repeats_signed_shrincs_key<T: PartialEq>(
+    shrincs_keys: &[T],
+    signable: &[bool],
+    position: usize,
+) -> bool {
+    (0..position).any(|i| signable[i] && shrincs_keys[i] == shrincs_keys[position])
+}
+
+#[cfg(test)]
+mod repeated_shrincs_key_tests {
+    use super::repeats_signed_shrincs_key;
+
+    #[test]
+    fn later_entry_with_same_key_is_a_repeat() {
+        let keys = [1u8, 1, 2];
+        let signable = [true, true, true];
+        assert!(!repeats_signed_shrincs_key(&keys, &signable, 0));
+        assert!(repeats_signed_shrincs_key(&keys, &signable, 1));
+        assert!(!repeats_signed_shrincs_key(&keys, &signable, 2));
+    }
+
+    #[test]
+    fn unsignable_earlier_entry_does_not_suppress_later_one() {
+        let keys = [1u8, 1];
+        let signable = [false, true];
+        assert!(!repeats_signed_shrincs_key(&keys, &signable, 1));
+    }
+}
+
 /// The ECC parts of the signature of `key` for the signature message `message`:
 /// `secp256k1 signature || P-521 signature`, leaving out the schemes `key` does not have, by the
 /// chained rule (see the [module documentation](self#hybrid-signatures)).
@@ -418,14 +450,23 @@ pub fn sign_pqc<S: StateStore>(
         let sighash_type = pqc_sighash_type(psbt_sighash_type(psbt, input_index)?);
         for InputLeaf { leaf, leaf_hash } in input_leaves(psbt, input_index, &prevouts[input_index])
         {
-            for key in leaf.keys() {
-                if key.leaf_version() != MrLeafVersion::Pqc
-                    || !key_is_ours(
-                        key,
-                        Some(&shrincs_pk),
-                        p521_pk.as_ref(),
-                        secp256k1_pk.as_ref(),
-                    )
+            let shrincs_keys: Vec<_> = leaf.keys().iter().map(|key| key.shrincs()).collect();
+            let signable: Vec<bool> = leaf
+                .keys()
+                .iter()
+                .map(|key| {
+                    key.leaf_version() == MrLeafVersion::Pqc
+                        && key_is_ours(
+                            key,
+                            Some(&shrincs_pk),
+                            p521_pk.as_ref(),
+                            secp256k1_pk.as_ref(),
+                        )
+                })
+                .collect();
+            for (position, key) in leaf.keys().iter().enumerate() {
+                if !signable[position]
+                    || repeats_signed_shrincs_key(&shrincs_keys, &signable, position)
                 {
                     continue;
                 }
