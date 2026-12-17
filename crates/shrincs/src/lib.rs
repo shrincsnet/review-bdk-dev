@@ -45,6 +45,8 @@ mod stateless;
 mod wots;
 
 /// Internals exposed for conformance testing only. Not part of the stable API.
+///
+/// Functions here may panic on arguments outside the ranges the scheme defines.
 #[doc(hidden)]
 pub mod internals {
     pub use crate::fxmss::*;

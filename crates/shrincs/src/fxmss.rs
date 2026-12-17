@@ -14,6 +14,11 @@ fn shr(x: u64, s: u32) -> u64 {
 }
 
 /// `fxmss_node`: the node at (`node_index`, `node_height`), computed from scratch.
+///
+/// # Panics
+///
+/// Panics, in every build profile, if the requested node is not part of the tree: if
+/// `node_index >= 2**(FXMSS_HEIGHT - node_height)`, or if the node lies deeper than `tree_depth`.
 pub fn fxmss_node(
     h: &Hasher,
     sk_seed: &Node,
@@ -23,6 +28,15 @@ pub fn fxmss_node(
     tree_depth: u8,
 ) -> Node {
     let node_depth = FXMSS_HEIGHT - node_height;
+    assert!(
+        shr(node_index, node_depth as u32) == 0,
+        "fxmss_node: node_index is out of range for node_height"
+    );
+    // Also guarantees `node_height >= 1` whenever we recurse below.
+    assert!(
+        node_depth <= tree_depth,
+        "fxmss_node: node is deeper than the tree"
+    );
     // Leaves are at the bottom layer or right children on the unbalanced spine.
     if node_depth == tree_depth || (!tree_balanced && node_index == 1) {
         return wots::wots_c_pubkey_gen(
@@ -126,4 +140,39 @@ pub fn fxmss_pubkey_from_sig(
         };
     }
     Some(node)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hasher() -> Hasher {
+        Hasher::new(&[7u8; N])
+    }
+
+    #[test]
+    fn depth_zero_root_is_the_leaf() {
+        let h = hasher();
+        let seed = [1u8; N];
+        let root = fxmss_node(&h, &seed, 0, FXMSS_HEIGHT, false, 0);
+        assert_eq!(root, wots::wots_c_pubkey_gen(&h, &seed, FXMSS_HEIGHT, 0, false, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn root_height_with_index_one_balanced_panics() {
+        fxmss_node(&hasher(), &[1u8; N], 1, FXMSS_HEIGHT, true, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn root_height_with_index_one_unbalanced_panics() {
+        fxmss_node(&hasher(), &[1u8; N], 1, FXMSS_HEIGHT, false, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "deeper than the tree")]
+    fn height_zero_below_tree_panics() {
+        fxmss_node(&hasher(), &[1u8; N], 0, 0, true, 3);
+    }
 }
