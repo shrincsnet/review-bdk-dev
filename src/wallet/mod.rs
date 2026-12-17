@@ -222,6 +222,11 @@ impl Wallet {
     /// using the [`External`] variant. In most cases passing [`Internal`] is treated as the
     /// equivalent of [`External`] but this behavior must not be relied on.
     ///
+    /// For the same reason, [`build_fee_bump`](Self::build_fee_bump) cannot reliably tell a
+    /// change output from a recipient output paying back to this wallet's only keychain.
+    /// When bumping a transaction with several outputs on such a wallet, check the outputs of
+    /// the resulting transaction before signing.
+    ///
     /// # Example
     ///
     /// ```rust
