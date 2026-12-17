@@ -433,6 +433,152 @@ fn invalid_spends_are_rejected() {
     );
 }
 
+/// Verifies input 0 of `psbt` after editing the items of its final witness.
+fn verify_edited_witness(
+    psbt: &Psbt,
+    edit: &dyn Fn(&mut Vec<Vec<u8>>),
+) -> Result<(), VerifyError> {
+    let mut psbt = psbt.clone();
+    let mut items = psbt.inputs[0].final_script_witness.take().unwrap().to_vec();
+    edit(&mut items);
+    psbt.inputs[0].final_script_witness = Some(Witness::from_slice(&items));
+    p2mr::verify_finalized_psbt_input(&psbt, 0).map(|_| ())
+}
+
+#[test]
+fn witness_with_the_wrong_number_of_items_is_rejected() {
+    let signer = shrincs_signer(30);
+    let p521_key = p521::SecretKey::from_seed(b"witness shapes");
+    let descriptor = p2mr::pqc_and_ecc_descriptor(&signer.public_key(), &p521_key.public_key());
+    let (mut wallet, _) = get_funded_wallet_single(&descriptor);
+    let mut psbt = build(
+        &mut wallet,
+        FeeRate::from_sat_per_vb(2).unwrap(),
+        |builder| {
+            builder.p2mr_ecc_spend();
+        },
+    );
+    p2mr::sign_p521(&mut psbt, &p521_key, None, &[0; 32]).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+    // The unmodified witness is valid: signature, script, control block.
+    p2mr::verify_finalized_psbt_input(&psbt, 0).unwrap();
+    assert_eq!(
+        psbt.inputs[0].final_script_witness.clone().unwrap().len(),
+        3
+    );
+
+    // One more stack item than the leaf has keys.
+    let result = verify_edited_witness(&psbt, &|items| items.insert(0, Vec::new()));
+    assert!(
+        matches!(
+            result,
+            Err(VerifyError::WrongStackSize {
+                expected: 1,
+                found: 2
+            })
+        ),
+        "{result:?}"
+    );
+
+    // A witness of a single item.
+    let result = verify_edited_witness(&psbt, &|items| items.truncate(1));
+    assert_eq!(result, Err(VerifyError::WitnessTooShort));
+}
+
+#[test]
+fn more_signatures_than_the_threshold_are_rejected() {
+    let signer = shrincs_signer(31);
+    let key_a = p521::SecretKey::from_seed(b"threshold a");
+    let key_b = p521::SecretKey::from_seed(b"threshold b");
+    let descriptor = format!(
+        "mr({{multi_mr(1,p521({}),p521({})),pk_mr(shrincs({}))}})",
+        key_a.public_key(),
+        key_b.public_key(),
+        signer.public_key()
+    );
+    let (mut wallet, _) = get_funded_wallet_single(&descriptor);
+    let psbt = build(
+        &mut wallet,
+        FeeRate::from_sat_per_vb(2).unwrap(),
+        |builder| {
+            builder.p2mr_ecc_spend();
+        },
+    );
+
+    // The same transaction, spent with each of the two keys on its own.
+    let mut psbt_a = psbt.clone();
+    p2mr::sign_p521(&mut psbt_a, &key_a, None, &[0; 32]).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt_a).unwrap());
+    p2mr::verify_finalized_psbt_input(&psbt_a, 0).unwrap();
+    let mut psbt_b = psbt.clone();
+    p2mr::sign_p521(&mut psbt_b, &key_b, None, &[0; 32]).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt_b).unwrap());
+    p2mr::verify_finalized_psbt_input(&psbt_b, 0).unwrap();
+
+    let items_a = psbt_a.inputs[0].final_script_witness.clone().unwrap().to_vec();
+    let items_b = psbt_b.inputs[0].final_script_witness.clone().unwrap().to_vec();
+    assert_eq!(items_a.len(), 4);
+    assert_eq!(items_b.len(), 4);
+    // One signature each, in different places.
+    assert_eq!(items_a[..2].iter().filter(|i| !i.is_empty()).count(), 1);
+    assert_eq!(items_b[..2].iter().filter(|i| !i.is_empty()).count(), 1);
+
+    // Both keys' signatures in one witness: two signatures for a threshold of one.
+    let result = verify_edited_witness(&psbt_a, &|items| {
+        for i in 0..2 {
+            if items[i].is_empty() {
+                items[i] = items_b[i].clone();
+            }
+        }
+        assert!(items[..2].iter().all(|item| !item.is_empty()));
+    });
+    assert!(
+        matches!(
+            result,
+            Err(VerifyError::WrongSignatureCount {
+                expected: 1,
+                found: 2
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn shrincs_descriptor_builds_a_duplicated_leaf_tree() {
+    let pk = shrincs_signer(32).public_key();
+    let descriptor = p2mr::shrincs_descriptor(&pk);
+    assert_eq!(
+        descriptor,
+        format!("mr({{pk_mr(shrincs({pk})),pk_mr(shrincs({pk}))}})")
+    );
+
+    // It parses into a wallet, and the address is a P2MR output which is ours.
+    let (wallet, _) = get_funded_wallet_single(&descriptor);
+    let public = wallet.public_descriptor(KeychainKind::External).to_string();
+    assert!(public.starts_with(&descriptor), "{public}");
+    let address = wallet.peek_address(KeychainKind::External, 0);
+    assert!(p2mr::is_p2mr(&address.script_pubkey()));
+    assert!(wallet.is_mine(address.script_pubkey()));
+
+    // The single-leaf tree of the same key is refused, and has another address in any case.
+    assert!(
+        Wallet::create_single(format!("mr(pk_mr(shrincs({pk})))"))
+            .network(Network::Regtest)
+            .create_wallet_no_persist()
+            .is_err()
+    );
+    let p521_pk = p521::SecretKey::from_seed(b"shrincs descriptor").public_key();
+    let other = p2mr::pqc_and_ecc_descriptor(&pk, &p521_pk);
+    assert_ne!(
+        get_funded_wallet_single(&other)
+            .0
+            .peek_address(KeychainKind::External, 0)
+            .address,
+        address.address
+    );
+}
+
 fn secp256k1_key(tag: u8) -> Keypair {
     let secret: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ tag ^ 0x80);
     Keypair::from_seckey_slice(&Secp256k1::new(), &secret).unwrap()
