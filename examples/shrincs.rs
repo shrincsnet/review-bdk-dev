@@ -31,8 +31,9 @@ fn main() -> anyhow::Result<()> {
     // The seed is derived from the wallet's master key, so the key can be regenerated from the
     // wallet backup. Its signing state cannot: the state lives in `state_dir`, which must never be
     // backed up, restored or copied. An unbalanced tree of depth 16 gives 17 compact signatures,
-    // the first of 548 bytes and each later one 16 bytes larger, before falling back to stateless
-    // signatures of 5777 bytes.
+    // the first of 548 bytes. Each later one is 16 bytes larger, except the ninth, which is 17
+    // bytes larger, and the seventeenth, which stays at 789 bytes. After those the key falls back
+    // to stateless signatures of 5777 bytes.
     let seed = shrincs::seed_from_xprv(&secp, &master, &DerivationPath::from_str("m/360'/1'/0'")?)?;
     let state_dir = tempfile::tempdir()?;
     let store = FileStateStore::open(state_dir.path())?;

@@ -121,6 +121,11 @@ pub struct ShrincsSigned {
 /// by this key for the current transaction is skipped, so re-running the signer on a PSBT does not
 /// consume state. Signing a *modified* transaction (for example a fee bump) does consume a new
 /// counter, as it must.
+///
+/// Treat every stateful signature as final: the earlier signature stays valid for the earlier
+/// transaction with whoever kept that version. Do not re-sign a transaction which other parties
+/// can still change without an explicit step of your own, and while a transaction is still being
+/// negotiated prefer the stateless path, which spends no counter.
 #[derive(Debug)]
 pub struct ShrincsSigner<S = MemoryStateStore> {
     secret_key: SecretKey,

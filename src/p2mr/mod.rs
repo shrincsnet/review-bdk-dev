@@ -396,7 +396,10 @@ fn pqc_sighash_type(sighash_type: TapSighashType) -> TapSighashType {
 /// signatures added so far remain in the PSBT.
 ///
 /// As [`ShrincsSigner::sign_psbt`], this consumes one unit of the signer's state per signature,
-/// and skips a key which already has a valid signature for the transaction as it is.
+/// and skips a key which already has a valid signature for the transaction as it is. A changed
+/// transaction is a new message and spends a fresh counter, while the earlier signature stays
+/// valid for the earlier transaction. Do not call this again on a transaction which others can
+/// still change unless you mean to; prefer the stateless path while it is being negotiated.
 pub fn sign_pqc<S: StateStore>(
     psbt: &mut Psbt,
     signer: &mut ShrincsSigner<S>,
