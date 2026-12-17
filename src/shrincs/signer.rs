@@ -430,23 +430,6 @@ where
                     continue;
                 };
                 let input = &psbt.inputs[input_index];
-                if input.tap_script_sigs.contains_key(&(*xonly, leaf_hash)) {
-                    continue;
-                }
-                let request = match input.tap_key_origins.get(xonly) {
-                    Some((_, source)) => KeyRequest::Bip32(source.clone()),
-                    None => KeyRequest::XOnlyPubkey(*xonly),
-                };
-                let Some(private_key) = keys
-                    .get_key(request, secp)
-                    .map_err(MuxSchnorrSignError::GetKey)?
-                else {
-                    continue;
-                };
-                let keypair = Keypair::from_secret_key(secp, &private_key.inner);
-                if keypair.x_only_public_key().0 != *xonly {
-                    continue;
-                }
                 let sighash = mux_sighash(
                     &psbt.unsigned_tx,
                     input_index,
@@ -456,6 +439,38 @@ where
                     sighash_type,
                 )
                 .map_err(MuxSchnorrSignError::Sighash)?;
+                // Keep an existing signature only if it is valid for this transaction.
+                if let Some(existing) = input.tap_script_sigs.get(&(*xonly, leaf_hash)) {
+                    if existing.sighash_type == sighash_type
+                        && secp
+                            .verify_schnorr(&existing.signature, &Message::from(sighash), xonly)
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                }
+                // Ask by BIP 32 origin first, then by x-only key. An error or an empty answer
+                // means this provider does not have the key.
+                let mut private_key = None;
+                if let Some((_, source)) = input.tap_key_origins.get(xonly) {
+                    private_key = keys
+                        .get_key(KeyRequest::Bip32(source.clone()), secp)
+                        .ok()
+                        .flatten();
+                }
+                if private_key.is_none() {
+                    private_key = keys
+                        .get_key(KeyRequest::XOnlyPubkey(*xonly), secp)
+                        .ok()
+                        .flatten();
+                }
+                let Some(private_key) = private_key else {
+                    continue;
+                };
+                let keypair = Keypair::from_secret_key(secp, &private_key.inner);
+                if keypair.x_only_public_key().0 != *xonly {
+                    continue;
+                }
                 let signature = secp.sign_schnorr_no_aux_rand(&Message::from(sighash), &keypair);
                 psbt.inputs[input_index].tap_script_sigs.insert(
                     (*xonly, leaf_hash),

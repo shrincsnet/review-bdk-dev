@@ -546,3 +546,36 @@ fn seed_derivation_is_deterministic_and_path_dependent() {
     let signer = ShrincsSigner::stateless(sk);
     assert_eq!(signer.next_signature_sizes(2).unwrap(), vec![5777, 5777]);
 }
+
+#[test]
+fn schnorr_signer_replaces_an_invalid_existing_signature() {
+    let secp = Secp256k1::new();
+    let (_, pk) = shrincs::scheme::keygen(&seed(12), Structure::unbalanced(4)).unwrap();
+    let mut wallet = hybrid_wallet(&pk);
+    let unsigned = build(&mut wallet, None, FeeRate::from_sat_per_vb(3).unwrap());
+
+    let mut good = unsigned.clone();
+    shrincs::sign_mux_schnorr(&mut good, &master(), &secp).unwrap();
+    let (key, sig) = good.inputs[0]
+        .tap_script_sigs
+        .iter()
+        .next()
+        .map(|(k, v)| (*k, *v))
+        .unwrap();
+
+    // A valid entry is kept.
+    assert!(
+        shrincs::sign_mux_schnorr(&mut good, &master(), &secp)
+            .unwrap()
+            .is_empty()
+    );
+
+    // An entry with a different sighash type is overwritten with the valid signature.
+    let mut forged = unsigned.clone();
+    let mut bad = sig;
+    bad.sighash_type = TapSighashType::None;
+    forged.inputs[0].tap_script_sigs.insert(key, bad);
+    let signed = shrincs::sign_mux_schnorr(&mut forged, &master(), &secp).unwrap();
+    assert_eq!(signed.len(), 1);
+    assert_eq!(forged.inputs[0].tap_script_sigs[&key], sig);
+}
