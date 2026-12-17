@@ -24,7 +24,14 @@
 //! version: with the SHRINCS key, and with the other keys too if the wallet is a hybrid one. The
 //! change returns to the same address.
 //!
-//! `<dir>` holds the seeds of the keys and the SHRINCS signing state. Never copy or restore it.
+//! `<dir>` holds three things: the `wallet` file with the seeds of the keys, the `shrincs-state`
+//! directory with the SHRINCS signing state, and `last-spend.hex`. Never copy or restore the
+//! `wallet` file or the `shrincs-state` directory. `last-spend.hex` is the last finalized
+//! transaction and can be copied on its own, for example to broadcast it later.
+//!
+//! The transaction in `last-spend.hex`, together with the seeds, names the last change output: its
+//! script is the address of the wallet, and the transaction gives its outpoint and value. A chain
+//! source is still needed to learn whether that output is unspent, and to find older coins.
 
 #![allow(clippy::print_stdout)]
 
@@ -48,7 +55,8 @@ const TREE_DEPTH: u8 = 16;
 
 #[derive(Parser)]
 struct Args {
-    /// Directory holding the seeds of the keys and the SHRINCS signing state.
+    /// Directory holding the `wallet` file (seeds), the `shrincs-state` directory (SHRINCS signing
+    /// state) and `last-spend.hex`. Never copy or restore the first two; the last can be copied.
     #[clap(long, env = "P2MR_DIR")]
     dir: PathBuf,
     /// Bitcoin network.
@@ -203,9 +211,10 @@ fn print_status(wallet: &Wallet) {
     );
     let balance = wallet.balance();
     println!(
-        "balance:    {} confirmed, {} pending",
+        "balance:    {} confirmed, {} pending, {} immature",
         balance.confirmed,
-        balance.trusted_pending + balance.untrusted_pending
+        balance.trusted_pending + balance.untrusted_pending,
+        balance.immature
     );
     for utxo in wallet.list_unspent() {
         println!("  {} {}", utxo.outpoint, utxo.txout.value);
