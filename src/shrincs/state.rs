@@ -240,6 +240,13 @@ mod file {
         dir: PathBuf,
     }
 
+    /// Whether `s` is a canonical unsigned decimal: ASCII digits only, no leading zeros.
+    fn is_canonical_counter(s: &str) -> bool {
+        !s.is_empty()
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && (s == "0" || !s.starts_with('0'))
+    }
+
     struct Lock(PathBuf);
 
     impl Drop for Lock {
@@ -250,10 +257,21 @@ mod file {
 
     impl FileStateStore {
         /// Opens the store in `dir`, creating the directory if it does not exist.
+        ///
+        /// An empty path is rejected. A relative path is made absolute once, here, so that a later
+        /// change of the working directory cannot move the state.
         pub fn open(dir: impl AsRef<Path>) -> Result<Self, FileStateStoreError> {
-            fs::create_dir_all(dir.as_ref())?;
+            let dir = dir.as_ref();
+            if dir.as_os_str().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the SHRINCS state directory path is empty",
+                )
+                .into());
+            }
+            fs::create_dir_all(dir)?;
             Ok(Self {
-                dir: dir.as_ref().to_path_buf(),
+                dir: fs::canonicalize(dir)?,
             })
         }
 
@@ -280,10 +298,14 @@ mod file {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
-            let state = match content.trim_end() {
-                "exhausted" => Some(KeyState::Exhausted),
+            // Counters must be exactly `next=<canonical decimal>\n`: a truncated, padded or
+            // zero-prefixed file must never parse as a smaller counter.
+            let state = match content.as_str() {
+                "exhausted\n" | "exhausted" => Some(KeyState::Exhausted),
                 other => other
                     .strip_prefix("next=")
+                    .and_then(|n| n.strip_suffix('\n'))
+                    .filter(|n| is_canonical_counter(n))
                     .and_then(|n| n.parse::<u64>().ok())
                     .map(KeyState::Next),
             };
@@ -451,5 +473,70 @@ mod test {
             store.reserve(&key(9), structure),
             Err(FileStateStoreError::Corrupt(_))
         ));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn file_store_rejects_empty_path() {
+        match FileStateStore::open("") {
+            Err(FileStateStoreError::Io(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput)
+            }
+            other => panic!("expected an invalid input error, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn file_store_relative_path_survives_cwd_change() {
+        let original = std::env::current_dir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+
+        std::env::set_current_dir(first.path()).unwrap();
+        let opened = FileStateStore::open("relative-state");
+        std::env::set_current_dir(second.path()).unwrap();
+        // A directory of the same name where the process is now.
+        std::fs::create_dir("relative-state").unwrap();
+        let result = opened.and_then(|mut store| {
+            store.register(&key(7))?;
+            store.reserve(&key(7), Structure::unbalanced(2))
+        });
+        std::env::set_current_dir(&original).unwrap();
+
+        assert_eq!(result.unwrap(), Some(0));
+        let name = format!("{}.state", key(7));
+        assert!(first.path().join("relative-state").join(&name).exists());
+        assert!(!second.path().join("relative-state").join(&name).exists());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn file_store_parses_counters_strictly() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStateStore::open(dir.path()).unwrap();
+        let path = dir.path().join(format!("{}.state", key(5)));
+
+        for content in [
+            "next=1",
+            "next=01\n",
+            "next=1 \n",
+            "next=1 ",
+            "next= 1\n",
+            "next=\n",
+            "next=+1\n",
+            "next=1\n\n",
+        ] {
+            std::fs::write(&path, content).unwrap();
+            assert!(
+                matches!(store.state(&key(5)), Err(FileStateStoreError::Corrupt(_))),
+                "{content:?} must be corrupt"
+            );
+        }
+
+        std::fs::write(&path, "next=10\n").unwrap();
+        assert_eq!(store.state(&key(5)).unwrap(), Some(KeyState::Next(10)));
+        std::fs::write(&path, "next=0\n").unwrap();
+        assert_eq!(store.state(&key(5)).unwrap(), Some(KeyState::Next(0)));
     }
 }
