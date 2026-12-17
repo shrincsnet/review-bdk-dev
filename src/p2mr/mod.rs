@@ -105,7 +105,7 @@ pub use miniscript::descriptor::mr::{
 };
 pub use miniscript::descriptor::{Mr, MrKey, MrLeaf, MrLeafVersion, MrTree, P521Pk, ShrincsPk};
 
-use crate::shrincs::sighash::{psbt_prevouts, psbt_sighash_type};
+use crate::shrincs::sighash::{psbt_explicit_sighash_type, psbt_prevouts, psbt_sighash_type};
 use crate::shrincs::{
     PublicKey as ShrincsPublicKey, ShrincsSigner, SighashError, SignError, SignatureKind,
     StateStore, TAPSCRIPT_CONTEXT, mux_sighash,
@@ -172,6 +172,9 @@ pub fn hybrid_secp256k1_and_ecc_descriptor(
 
 /// The signature message of a P2MR spend: that of BIP 342 for the leaf `leaf_hash`, with
 /// `key_version` set by the key ([`MrKey::key_version`]).
+///
+/// A signature of the PQC leaf version never ends in a `0x00` sighash type byte, so
+/// [`TapSighashType::Default`] is rejected for keys of that leaf version.
 pub fn p2mr_sighash<T: core::borrow::Borrow<TxOut>>(
     tx: &Transaction,
     input_index: usize,
@@ -180,6 +183,9 @@ pub fn p2mr_sighash<T: core::borrow::Borrow<TxOut>>(
     key: &MrKey,
     sighash_type: TapSighashType,
 ) -> Result<bitcoin::TapSighash, SighashError> {
+    if key.leaf_version() == MrLeafVersion::Pqc && sighash_type == TapSighashType::Default {
+        return Err(SighashError::InvalidSighashType);
+    }
     mux_sighash(
         tx,
         input_index,
@@ -367,11 +373,15 @@ pub fn sign_p521(
 }
 
 /// The sighash type of a signature of the PQC leaf version for an input whose PSBT sighash type
-/// is `sighash_type`: the byte is mandatory and not zero, so the default is `SIGHASH_ALL`.
-fn pqc_sighash_type(sighash_type: TapSighashType) -> TapSighashType {
+/// is `sighash_type`: the byte is mandatory and not zero, so an absent type defaults to
+/// `SIGHASH_ALL`, and an explicit `SIGHASH_DEFAULT` is an error.
+fn pqc_sighash_type(
+    sighash_type: Option<TapSighashType>,
+) -> Result<TapSighashType, SighashError> {
     match sighash_type {
-        TapSighashType::Default => TapSighashType::All,
-        ty => ty,
+        None => Ok(TapSighashType::All),
+        Some(TapSighashType::Default) => Err(SighashError::InvalidSighashType),
+        Some(ty) => Ok(ty),
     }
 }
 
@@ -415,7 +425,7 @@ pub fn sign_pqc<S: StateStore>(
             continue;
         }
         let prevouts = psbt_prevouts(psbt)?;
-        let sighash_type = pqc_sighash_type(psbt_sighash_type(psbt, input_index)?);
+        let psbt_type = psbt_explicit_sighash_type(psbt, input_index)?;
         for InputLeaf { leaf, leaf_hash } in input_leaves(psbt, input_index, &prevouts[input_index])
         {
             for key in leaf.keys() {
@@ -429,6 +439,8 @@ pub fn sign_pqc<S: StateStore>(
                 {
                     continue;
                 }
+                // Fails before any signature is made, so no signing state is used.
+                let sighash_type = pqc_sighash_type(psbt_type)?;
                 let message = p2mr_sighash(
                     &psbt.unsigned_tx,
                     input_index,
