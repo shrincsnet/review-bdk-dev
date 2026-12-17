@@ -117,12 +117,30 @@ fn descriptor_address_and_persistence() {
             .is_err()
     );
 
-    // The descriptor survives a persistence round trip.
+    // The descriptor survives a persistence round trip, and so do the balance and outputs.
+    let balance = wallet.balance().total();
+    let outputs = |w: &Wallet| {
+        let mut v: Vec<_> = w
+            .list_output()
+            .map(|o| (o.outpoint, o.is_spent))
+            .collect();
+        v.sort();
+        v
+    };
+    let outputs_before = outputs(&wallet);
+    assert!(outputs_before.iter().any(|(_, spent)| *spent));
+    assert!(outputs_before.iter().any(|(_, spent)| !*spent));
     let changeset = {
         let mut wallet = wallet;
         wallet.reveal_next_address(KeychainKind::External);
         let json = serde_json::to_string(wallet.staged().unwrap()).unwrap();
         serde_json::from_str::<bdk_wallet::ChangeSet>(&json).unwrap()
+    };
+    // The same data without its transaction graph: same descriptor and address, no funds.
+    let empty_graph = {
+        let mut changeset = changeset.clone();
+        changeset.tx_graph = Default::default();
+        changeset
     };
     let loaded = Wallet::load()
         .check_network(Network::Regtest)
@@ -137,6 +155,28 @@ fn descriptor_address_and_persistence() {
         loaded.peek_address(KeychainKind::External, 0).address,
         a0.address
     );
+    // The balance, the unspent output and the spent output are all restored.
+    assert_eq!(loaded.balance().total(), balance);
+    assert_eq!(outputs(&loaded), outputs_before);
+
+    // An empty transaction graph passes the descriptor and address checks, but not these.
+    let without_graph = Wallet::load()
+        .check_network(Network::Regtest)
+        .load_wallet_no_persist(empty_graph)
+        .unwrap()
+        .expect("wallet was persisted");
+    assert_eq!(
+        without_graph
+            .public_descriptor(KeychainKind::External)
+            .to_string(),
+        public
+    );
+    assert_eq!(
+        without_graph.peek_address(KeychainKind::External, 0).address,
+        a0.address
+    );
+    assert_eq!(without_graph.balance().total(), Amount::ZERO);
+    assert!(outputs(&without_graph).is_empty());
 }
 
 #[test]
