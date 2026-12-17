@@ -755,6 +755,12 @@ impl Wallet {
     }
 
     /// Return the list of unspent outputs of this wallet
+    ///
+    /// The result is only as complete as the transaction graph the wallet has seen. If a
+    /// transaction spending one of these outputs has not been downloaded yet (for example
+    /// because a sync stopped early on a long chain of unconfirmed spends), the output is still
+    /// reported as unspent. Make sure a sync has finished discovering all spends before using
+    /// these outputs to build or sign a transaction.
     pub fn list_unspent(&self) -> impl Iterator<Item = LocalOutput> + '_ {
         self.tx_graph
             .graph()
