@@ -84,24 +84,29 @@ pub fn mux_sighash<T: core::borrow::Borrow<TxOut>>(
 
 /// The previous outputs of all inputs of a PSBT, which taproot signatures commit to.
 pub(crate) fn psbt_prevouts(psbt: &Psbt) -> Result<Vec<TxOut>, SighashError> {
-    psbt.unsigned_tx
-        .input
-        .iter()
-        .enumerate()
-        .map(|(i, txin)| {
-            let input = psbt.inputs.get(i).ok_or(SighashError::MissingPrevout(i))?;
-            if let Some(txout) = &input.witness_utxo {
-                return Ok(txout.clone());
-            }
-            input
-                .non_witness_utxo
-                .as_ref()
-                .filter(|tx| tx.compute_txid() == txin.previous_output.txid)
-                .and_then(|tx| tx.output.get(txin.previous_output.vout as usize))
-                .cloned()
-                .ok_or(SighashError::MissingPrevout(i))
-        })
+    (0..psbt.unsigned_tx.input.len())
+        .map(|i| psbt_input_prevout(psbt, i))
         .collect()
+}
+
+/// The previous output of a single input of a PSBT.
+pub(crate) fn psbt_input_prevout(psbt: &Psbt, i: usize) -> Result<TxOut, SighashError> {
+    let txin = psbt
+        .unsigned_tx
+        .input
+        .get(i)
+        .ok_or(SighashError::MissingPrevout(i))?;
+    let input = psbt.inputs.get(i).ok_or(SighashError::MissingPrevout(i))?;
+    if let Some(txout) = &input.witness_utxo {
+        return Ok(txout.clone());
+    }
+    input
+        .non_witness_utxo
+        .as_ref()
+        .filter(|tx| tx.compute_txid() == txin.previous_output.txid)
+        .and_then(|tx| tx.output.get(txin.previous_output.vout as usize))
+        .cloned()
+        .ok_or(SighashError::MissingPrevout(i))
 }
 
 /// The taproot sighash type requested by a PSBT input, [`TapSighashType::Default`] if none.
