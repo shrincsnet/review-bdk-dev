@@ -2493,6 +2493,7 @@ impl Wallet {
                 chain.tip().block_id(),
                 CanonicalizationParams::default(),
             )
+            .filter(|c| !c.chain_position.is_confirmed())
             .map(|c| c.tx_node.txid)
             .collect();
 
