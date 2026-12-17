@@ -528,6 +528,70 @@ fn signer_ignores_leaves_it_cannot_use() {
 }
 
 #[test]
+fn signer_ignores_leaf_whose_control_block_version_differs() {
+    use bdk_wallet::bitcoin::key::Keypair;
+    use bdk_wallet::bitcoin::taproot::{LeafVersion, TaprootBuilder};
+
+    let secp = Secp256k1::new();
+    let mut signer =
+        ShrincsSigner::generate(&seed(12), Structure::unbalanced(8), MemoryStateStore::new())
+            .unwrap();
+    let pk = signer.public_key();
+    let mut wallet = fallback_wallet(&pk);
+    let template = build(&mut wallet, None, FeeRate::from_sat_per_vb(1).unwrap());
+    let (script, leaf_version) = template.inputs[0]
+        .tap_scripts
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let internal = Keypair::from_seckey_slice(&secp, &[1u8; 32])
+        .unwrap()
+        .x_only_public_key()
+        .0;
+
+    // A PSBT whose output commits to the script under `commit_version`, with a control block
+    // carrying that version, while the tap_scripts value keeps the 0xc2 leaf version.
+    let psbt_committing_with = |commit_version: LeafVersion| {
+        let info = TaprootBuilder::new()
+            .add_leaf_with_ver(0, script.clone(), commit_version)
+            .unwrap()
+            .finalize(&secp, internal)
+            .unwrap();
+        let control_block = info
+            .control_block(&(script.clone(), commit_version))
+            .unwrap();
+        let mut psbt = template.clone();
+        let mut utxo = psbt.inputs[0].witness_utxo.clone().unwrap();
+        utxo.script_pubkey = ScriptBuf::new_p2tr_tweaked(info.output_key());
+        psbt.inputs[0].witness_utxo = Some(utxo);
+        psbt.inputs[0].non_witness_utxo = None;
+        psbt.inputs[0].tap_scripts.clear();
+        psbt.inputs[0]
+            .tap_scripts
+            .insert(control_block, (script.clone(), leaf_version));
+        psbt
+    };
+
+    // Mismatched versions: the commitment holds, but the entry is ignored and no counter is spent.
+    let mut mismatched = psbt_committing_with(LeafVersion::TapScript);
+    assert!(signer.sign_psbt(&mut mismatched, &secp).unwrap().is_empty());
+    assert!(mismatched.inputs[0].proprietary.is_empty());
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(0))
+    );
+
+    // Matching versions: the same construction is signed.
+    let mut matching = psbt_committing_with(leaf_version);
+    assert_eq!(signer.sign_psbt(&mut matching, &secp).unwrap().len(), 1);
+    assert_eq!(
+        signer.store().unwrap().state(&pk).unwrap(),
+        Some(KeyState::Next(1))
+    );
+}
+
+#[test]
 fn seed_derivation_is_deterministic_and_path_dependent() {
     let secp = Secp256k1::new();
     let path = DerivationPath::from_str("m/360'/1'/0'").unwrap();
