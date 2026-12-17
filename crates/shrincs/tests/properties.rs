@@ -140,7 +140,6 @@ fn context_and_limits() {
     );
     let sig = sign(b"m", &long[..255], &sk, Some(0), None).unwrap();
     assert!(verify(b"m", &sig, &long[..255], &pk));
-    assert!(!verify(b"m", &sig, &long, &pk));
 
     let big = Structure::balanced(20).unwrap();
     assert_eq!(keygen(&seed(51), big).unwrap_err(), Error::TreeTooLarge);
@@ -150,6 +149,46 @@ fn context_and_limits() {
     );
     assert!(keygen_with_limit(&seed(51), Structure::balanced(5).unwrap(), 32).is_ok());
     assert!(SecretKey::from_bytes([2u8; 82]).is_err());
+}
+
+#[test]
+#[should_panic(expected = "255 bytes")]
+fn slh_dsa_sign_rejects_256_byte_context() {
+    use bdk_shrincs::internals::{slh_dsa_sign, Hasher};
+    let h = Hasher::new(&[1u8; 16]);
+    let mut out = Vec::new();
+    slh_dsa_sign(
+        &h,
+        &[&b"m"[..]],
+        &[0u8; 256],
+        &[2u8; 16],
+        &[3u8; 16],
+        &[4u8; 16],
+        None,
+        &mut out,
+    );
+}
+
+#[test]
+fn verify_rejects_256_byte_context_that_would_otherwise_match() {
+    // A 256-byte context has its length byte wrap to 0. If the length is not checked, the hashed
+    // bytes are `[0, 0] || ctx || root || message`. Choosing the context to start with the bound
+    // root makes that equal to the bytes hashed for an empty context and a longer message, so a
+    // signature made for the empty context would verify without the length check.
+    let (sk, pk) = keygen(&seed(52), Structure::unbalanced(1)).unwrap();
+    for (ctr, root) in [(Some(0u64), pk.sl_root()), (None, pk.sf_root())] {
+        let rest = [7u8; 240];
+        let mut long_ctx = root.to_vec();
+        long_ctx.extend_from_slice(&rest);
+        assert_eq!(long_ctx.len(), 256);
+        let mut short_msg = rest.to_vec();
+        short_msg.extend_from_slice(&root);
+        short_msg.extend_from_slice(b"m");
+
+        let sig = sign(&short_msg, b"", &sk, ctr, None).unwrap();
+        assert!(verify(&short_msg, &sig, b"", &pk));
+        assert!(!verify(b"m", &sig, &long_ctx, &pk));
+    }
 }
 
 #[test]

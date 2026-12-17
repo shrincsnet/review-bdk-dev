@@ -230,7 +230,7 @@ pub fn slh_dsa_sign(
     opt_rand: Option<&Node>,
     out: &mut Vec<u8>,
 ) {
-    debug_assert!(ctx.len() <= 255);
+    assert!(ctx.len() <= 255, "context longer than 255 bytes");
     let prefix = [0u8, ctx.len() as u8];
     let mut parts: Vec<&[u8]> = Vec::with_capacity(message_parts.len() + 2);
     parts.push(&prefix);
